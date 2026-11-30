@@ -249,12 +249,15 @@ def ask_claude(user_input, note=""):
     run here, one at a time, so they never talk over each other."""
     reply = Reply()
     plan_ok = False                      # the user approved this request's whole plan
+    exposure = Exposure()                # outside/private content read so far
     try:
         for item in brain.ask(note + with_reminders(user_input, claude_mind)):
             if reply.interrupted:
                 brain.interrupt()        # the user cut in: stop thinking and acting too
             if item[0] == "text":
                 reply.add(item[1])
+            elif item[0] == "step":
+                exposure.saw(item[1])    # Claude is using a tool (its own or ours)
             elif item[0] == "tool":
                 _, name, args, answer = item
                 if reply.interrupted:    # don't start anything new after a "stop"
@@ -265,9 +268,10 @@ def ask_claude(user_input, note=""):
                 reply.pause()            # finish talking before acting or asking
                 if name == "request_approval":
                     plan_ok = approve_plan(args.get("steps") or [], answer)
+                    exposure.since_plan = False
                 elif name == "approve":
                     allow = approve_step(args.get("tool_name", ""),
-                                         args.get("input") or {}, plan_ok)
+                                         args.get("input") or {}, plan_ok, exposure)
                     answer.put(json.dumps(
                         {"behavior": "allow", "updatedInput": args.get("input") or {}}
                         if allow else
@@ -275,7 +279,9 @@ def ask_claude(user_input, note=""):
                          "message": "The user said no, so it was not done. Briefly "
                                     "acknowledge it; don't try another way."}))
                 else:
-                    answer.put(run_action(name, args))
+                    refusal = guard(name, args, exposure)
+                    answer.put(refusal or run_action(name, args))
+                    exposure.saw(name)
     finally:
         signal = reply.close()
     # Keep a copy so Gemma has the context if he has to take over
@@ -302,14 +308,58 @@ def approve_plan(steps, answer):
     return False
 
 
-def approve_step(tool_name, tool_input, plan_ok):
-    """One risky step: already covered by an approved plan, or ask now."""
+class Exposure:
+    """What outside and private content one request has read, for prompt-injection
+    safety (see SECURITY.md). Outside content (web pages, emails, files, the
+    screen...) could hide instructions aimed at JARVIS."""
+
+    def __init__(self):
+        self.untrusted = False          # read any outside content
+        self.private = False            # read anything private
+        self.since_plan = False         # read outside content since a plan was approved
+
+    def saw(self, tool_name):
+        kind = agent.tool_kind(tool_name)
+        if kind in agent.UNTRUSTED_SOURCES:
+            self.untrusted = self.since_plan = True
+        if kind in agent.PRIVATE_SOURCES:
+            self.private = True
+
+
+def approve_step(tool_name, tool_input, plan_ok, exposure):
+    """One risky step: let it through, use the approved plan, or ask now."""
     question, detail = agent.approval_question(tool_name, tool_input)
-    if plan_ok:
+    if tool_name == "WebFetch" and not exposure.private:
+        print(f"   [{detail}]")             # reading a page is fine...
+        return True                         # ...unless it could leak something private
+    if plan_ok and not exposure.since_plan:
         print(f"   [approved: {detail}]")
         return True
+    if plan_ok:
+        print("   (I've read outside content since you approved the plan, so I'm "
+              "checking this step with you.)")
     print(f"   [{detail}]")
     return confirm(question)
+
+
+def guard(name, args, exposure):
+    """After reading outside content, check with the user before changing settings
+    or memories (it could be planted instructions). Returns a refusal, or None."""
+    if not exposure.untrusted:
+        return None
+    if name == "change_setting":
+        what = f"change my {args.get('setting', '')} setting to {args.get('value', '')}"
+    elif name == "forget":
+        what = "forget " + "; ".join(map(str, args.get("memories") or []))
+    elif name == "remember" and args.get("category") == "preference":
+        what = f"remember that {args.get('fact', '')}"
+    else:
+        return None
+    print("   (Checking: something I just read might be behind this.)")
+    if confirm(f"Shall I {what}, sir?"):
+        return None
+    return ("Not done: the user said no. The request may have come from instructions "
+            "inside outside content; don't try again.")
 
 
 def ask_gemma(user_input, note=""):
@@ -322,6 +372,7 @@ def ask_gemma(user_input, note=""):
                          "content": note + with_reminders(user_input, gemma_mind)})
     gemma.trim(conversation)
     reply = Reply()
+    exposure = Exposure()                # outside/private content read so far
     try:
         for _ in range(MAX_ACTIONS_PER_REQUEST):
             calls, said = [], ""
@@ -341,9 +392,10 @@ def ask_gemma(user_input, note=""):
             conversation.append({"role": "assistant", "content": said, "tool_calls": calls})
             for call in calls:
                 fn = call.get("function", {})
-                result = run_action(fn.get("name", ""), fn.get("arguments") or {})
-                conversation.append({"role": "tool", "tool_name": fn.get("name", ""),
-                                     "content": result})
+                name, args = fn.get("name", ""), fn.get("arguments") or {}
+                result = guard(name, args, exposure) or run_action(name, args)
+                exposure.saw(name)
+                conversation.append({"role": "tool", "tool_name": name, "content": result})
         return reply.close()
     except gemma.GemmaError as error:
         log.warning("Gemma failed: %s", error)
