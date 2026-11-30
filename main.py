@@ -1,0 +1,604 @@
+"""
+J.A.R.V.I.S - run this file to start him.
+
+  main.py           startup, listening loop, commands, and settings you can change by voice
+  jarvis/           his parts (brain, voice, PC tools...) - see jarvis/__init__.py
+  kokoro/, whisper/ his voice and speech-recognition engines
+  extras/           mic test and voice-tuning scripts
+  settings.json, mic.json, google_client.json   your saved settings and sign-ins
+"""
+
+import atexit
+import json
+import queue
+import re
+import threading
+import time
+
+from jarvis import agent, cloud, desktop, gemma, memory, settings, tools, voice
+from jarvis.personality import SYSTEM_PROMPT
+
+# ==========================================
+# JARVIS CONFIGURATION
+# ==========================================
+
+# Which brain thinks for JARVIS:
+# "claude" = a Claude agent (Claude Code on your subscription, see jarvis/agent.py)
+#            thinks and acts on the PC; Gemma is only the offline backup.
+# "gemma"  = Gemma on this PC (see jarvis/gemma.py).
+# Private mode always uses Gemma. Say "switch to Gemma" / "switch to Claude".
+BRAIN = "claude"
+
+# Speak replies out loud. Toggle while running with 'voice on' / 'voice off'.
+SPEAK_REPLIES = True
+
+# After JARVIS answers, keep listening this many seconds for a follow-up
+# without needing to say "JARVIS" again. Set 0 to always require his name.
+FOLLOW_UP_SECONDS = 6
+
+# Print the moods JARVIS used under each reply, e.g. "(mood: amused -> warm)"
+SHOW_EMOTIONS = True
+
+# How the Claude brain gets your OK for commands, file changes, emails and
+# calendar events: "all_at_once" = he lists everything he's about to do and asks
+# once; "one_by_one" = he asks before each step. Say e.g. "you don't have to ask
+# me every time" or "ask me before each step".
+APPROVALS = "all_at_once"
+
+# Safety limit on how many rounds of PC actions Gemma may take for one request
+MAX_ACTIONS_PER_REQUEST = 12
+
+# Words that count as "yes" when JARVIS asks "Are you sure?"
+YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "confirm", "confirmed",
+             "affirmative", "proceed", "absolutely", "certainly", "ok", "okay"}
+
+# ==========================================
+# BRAINS AND MEMORY
+# ==========================================
+
+# Memories each brain has in mind this conversation (working memory + reminders),
+# so JARVIS doesn't remind them of the same thing twice
+claude_mind, gemma_mind = set(), set()
+
+
+def instructions(memory_budget=None, mind=None):
+    """His personality plus his working memory (jarvis/memory.py): a larger one
+    for Claude, a smaller one for Gemma. Records which memories are in mind."""
+    text, ids = memory.working_memory(memory_budget)
+    if mind is not None:
+        mind.clear()
+        mind.update(ids)
+    return SYSTEM_PROMPT + text
+
+
+def with_reminders(user_input, mind):
+    """The user's words, with any related long-term memories slipped in first."""
+    note, ids = memory.reminders(user_input, mind)
+    if ids:
+        print(f"(memory: reminded of {', '.join('#' + str(i) for i in ids)})")
+    return note + user_input
+
+
+brain = agent.AgentBrain(lambda: instructions(None, claude_mind))        # the Claude agent keeps its own memory
+atexit.register(brain.stop)                   # close Claude when JARVIS exits
+conversation = [{"role": "system", "content": SYSTEM_PROMPT}]   # Gemma's memory
+
+
+def use_agent():
+    """True when the Claude agent should answer (not in private mode)."""
+    return BRAIN == "claude" and brain.available()
+
+
+def reset_memory():
+    del conversation[1:]
+    if brain.running():
+        brain.restart()   # a fresh Claude session with no memory
+
+
+# ==========================================
+# STARTUP SCREEN
+# ==========================================
+
+def startup():
+    print("=" * 50)
+    print("          J.A.R.V.I.S SYSTEM")
+    print("=" * 50)
+    print("Status: ONLINE")
+    if use_agent():
+        print("Brain: Claude agent (your subscription) - Gemma is the offline backup")
+    elif cloud.PRIVATE_MODE:
+        print("Brain: Gemma (local) - PRIVATE MODE, nothing goes to Claude")
+    else:
+        print(f"Brain: Gemma (local, {gemma.MODEL})")
+    print("Voice:", "ON" if SPEAK_REPLIES else "OFF")
+    try:
+        print("Microphone:", voice.mic_name())
+    except Exception:
+        print("Microphone: NOT FOUND")
+    print("=" * 50)
+    print('Say "JARVIS" to wake him, e.g. "JARVIS, what time is it?"')
+    print("You can also type a message and press ENTER at any time.")
+    print("Commands: 'exit', 'clear', 'voice on', 'voice off', 'mics'")
+    print('PC control: "open Spotify", "volume to 30", "next song", "set a timer',
+          'for 5 minutes", "take a screenshot", "system status", "lock the PC"...')
+    print()
+
+
+# ==========================================
+# ANSWERING (both brains print and speak through Reply)
+# ==========================================
+
+# Silent signals a brain can send instead of a reply (see personality.py)
+SIGNALS = {"[not for me]": "ignored",   # that wasn't meant for JARVIS: stay quiet
+           "[go on]": "go on"}         # you were cut off mid-sentence: keep listening
+# Added to what JARVIS heard when he wasn't addressed by name
+MAYBE_NOT_FOR_YOU = (
+    "(Heard without being addressed by name, so it may not be meant for you: the user "
+    "may be talking to someone else in the room, on a call, or thinking aloud. If it "
+    "isn't meant for you, reply with exactly [not for me].)\n")
+
+
+class Reply:
+    """Prints and speaks a reply as it's written. pause() finishes the current
+    sentence aloud before JARVIS acts or asks a question. The first few words are
+    held back until it's clear they aren't a silent signal ([not for me], [go on]);
+    that costs nothing audible, as speech starts at the end of the first sentence."""
+
+    def __init__(self):
+        self.text = ""
+        self.display = voice.EmotionFilter()    # hides [mood] tags from the screen
+        self.speaker = voice.StreamingSpeaker() if SPEAK_REPLIES else None
+        self.started = False
+        self.held = ""             # words held back while deciding
+        self.deciding = True
+        self.signal = None         # "ignored" / "go on" if the brain sent one
+
+    def add(self, piece):
+        if not piece:
+            return
+        self.text += piece
+        if self.signal:
+            return                 # swallow anything after a signal
+        if self.deciding:
+            self.held += piece
+            plain = voice.strip_emotions(self.held).strip().lower()
+            for tag, signal in SIGNALS.items():
+                if plain.startswith(tag):
+                    self.signal = signal
+                    return
+            if any(tag.startswith(plain) for tag in SIGNALS):
+                return             # could still turn out to be a signal
+            self.deciding, piece, self.held = False, self.held, ""
+        self._show(piece)
+
+    def _show(self, piece):
+        if not self.started:
+            print("\nJARVIS: ", end="", flush=True)
+            self.started = True
+        print(self.display.feed(piece), end="", flush=True)
+        if self.speaker:
+            self.speaker.feed(piece)
+
+    def pause(self):
+        if self.deciding and self.held and not self.signal:
+            self.deciding, held, self.held = False, self.held, ""
+            self._show(held)
+        if self.started:
+            print(self.display.flush() + "\n")
+            self.started = False
+        if self.speaker:
+            self.speaker.finish()
+            self.speaker = voice.StreamingSpeaker() if SPEAK_REPLIES else None
+
+    def close(self):
+        """Finish the reply. Returns the signal, if the brain sent one."""
+        self.pause()
+        if self.signal == "ignored":
+            print("(That didn't sound like it was for me - staying quiet.)\n")
+        elif self.signal == "go on":
+            print("(Sounds like you weren't finished - listening for the rest.)")
+        moods = [m.lower() for m in re.findall(r"\[\s*(\w+)\s*\]", self.text)
+                 if m.lower() in voice.EMOTIONS]
+        if SHOW_EMOTIONS and moods and not self.signal:
+            print(f"(mood: {' -> '.join(moods)})\n")
+        return self.signal
+
+
+def run_action(name, args):
+    print(f"[Action: {tools.describe_call(name, args)}]")
+    result = tools.run(name, args)
+    print(f"[Result: {result}]")
+    return result
+
+
+def ask_jarvis(user_input, uncertain=False):
+    """One request. uncertain = JARVIS wasn't addressed by name, so the brain also
+    judges whether it was meant for him. Returns a signal ("ignored", "go on") or
+    None. If JARVIS borrowed the real mouse, he gives it back at the end."""
+    tools.LAST_USER_TEXT = user_input
+    note = MAYBE_NOT_FOR_YOU if uncertain else ""
+    desktop.start_request()
+    try:
+        if use_agent():
+            try:
+                return ask_claude(user_input, note)
+            except agent.AgentError as error:
+                print(f"\n(Claude agent unavailable: {error} Answering with Gemma.)")
+        return ask_gemma(user_input, note)
+    finally:
+        desktop.end_request()
+
+
+def ask_claude(user_input, note=""):
+    """The Claude agent answers and acts. Its actions and approval questions are
+    run here, one at a time, so they never talk over each other."""
+    reply = Reply()
+    plan_ok = False                      # the user approved this request's whole plan
+    try:
+        for item in brain.ask(note + with_reminders(user_input, claude_mind)):
+            if item[0] == "text":
+                reply.add(item[1])
+            elif item[0] == "tool":
+                _, name, args, answer = item
+                reply.pause()            # finish talking before acting or asking
+                if name == "request_approval":
+                    plan_ok = approve_plan(args.get("steps") or [], answer)
+                elif name == "approve":
+                    allow = approve_step(args.get("tool_name", ""),
+                                         args.get("input") or {}, plan_ok)
+                    answer.put(json.dumps(
+                        {"behavior": "allow", "updatedInput": args.get("input") or {}}
+                        if allow else
+                        {"behavior": "deny",
+                         "message": "The user said no, so it was not done. Briefly "
+                                    "acknowledge it; don't try another way."}))
+                else:
+                    answer.put(run_action(name, args))
+    finally:
+        signal = reply.close()
+    # Keep a copy so Gemma has the context if he has to take over
+    conversation.extend([{"role": "user", "content": user_input},
+                         {"role": "assistant", "content": reply.text}])
+    gemma.trim(conversation)
+    return signal
+
+
+def approve_plan(steps, answer):
+    """Claude's list of risky steps for this request. With APPROVALS = all_at_once
+    JARVIS asks once; returns True if the whole plan was approved."""
+    if APPROVALS != "all_at_once":
+        answer.put("Noted. The user prefers to approve each step as it happens, so go "
+                   "ahead: each one will be confirmed with them individually.")
+        return False
+    print("   Plan:")
+    for number, step in enumerate(steps, 1):
+        print(f"     {number}. {step}")
+    if confirm(agent.plan_question(steps)):
+        answer.put("Approved: the user said yes to all of it. Go ahead without asking again.")
+        return True
+    answer.put("The user said no to this plan. Don't do any of it; briefly acknowledge.")
+    return False
+
+
+def approve_step(tool_name, tool_input, plan_ok):
+    """One risky step: already covered by an approved plan, or ask now."""
+    question, detail = agent.approval_question(tool_name, tool_input)
+    if plan_ok:
+        print(f"   [approved: {detail}]")
+        return True
+    print(f"   [{detail}]")
+    return confirm(question)
+
+
+def ask_gemma(user_input, note=""):
+    """Gemma answers, running any PC actions he asks for, then replies."""
+    if len(conversation) == 1 or conversation[0]["content"] == SYSTEM_PROMPT:
+        # new conversation (or she's taking over from Claude): load her working memory
+        conversation[0]["content"] = instructions(gemma.MEMORY_BUDGET, gemma_mind)
+    start = len(conversation)
+    conversation.append({"role": "user",
+                         "content": note + with_reminders(user_input, gemma_mind)})
+    gemma.trim(conversation)
+    reply = Reply()
+    try:
+        for _ in range(MAX_ACTIONS_PER_REQUEST):
+            calls, said = [], ""
+            for piece in gemma.stream(conversation, calls):
+                said += piece
+                reply.add(piece)
+            if not calls:
+                conversation.append({"role": "assistant", "content": said})
+                break
+            reply.pause()
+            conversation.append({"role": "assistant", "content": said, "tool_calls": calls})
+            for call in calls:
+                fn = call.get("function", {})
+                result = run_action(fn.get("name", ""), fn.get("arguments") or {})
+                conversation.append({"role": "tool", "tool_name": fn.get("name", ""),
+                                     "content": result})
+        return reply.close()
+    except gemma.GemmaError as error:
+        del conversation[start:]          # forget the failed question
+        reply.close()
+        print(f"\nJARVIS: {error}\n")
+        say(str(error))
+        return None
+
+
+# ==========================================
+# SPEAKING, CONFIRMING, ALERTS
+# ==========================================
+
+def say(text):
+    if SPEAK_REPLIES:
+        voice.speak(text)
+
+
+# Anything typed + ENTER lands here (filled by keyboard_reader)
+typed = queue.Queue()
+
+
+def confirm(question):
+    """Ask a yes/no question out loud; True only for a clear yes."""
+    print(f"\nJARVIS: {question} (yes/no)")
+    say(question)
+    answer = ""
+    if SPEAK_REPLIES or typed.empty():
+        answer = voice.listen(timeout=8, show=False) or ""
+    if not answer and not typed.empty():
+        answer = typed.get_nowait()
+    print(f"You: {answer or '(no answer)'}")
+    words = set(re.findall(r"[a-z]+", answer.lower()))
+    return bool(words & YES_WORDS) and not words & {"no", "don't", "dont", "cancel", "stop"}
+
+
+def notify(message):
+    """Alerts from background tools, e.g. a timer finishing."""
+    print(f"\nJARVIS: {voice.strip_emotions(message)}\n")
+    say(message)
+
+
+tools.CONFIRM = confirm
+tools.NOTIFY = notify
+
+
+# ==========================================
+# VOICE-CONTROLLED SETTINGS (saved in settings.json)
+# ==========================================
+
+def _set_global(name):
+    return lambda value: globals().__setitem__(name, value)
+
+
+def _set_speed(value):
+    voice.KOKORO_SPEED = value
+    voice._kokoro.stop()          # the voice engine restarts with the new speed
+
+
+def _set_brain(value):
+    global BRAIN
+    BRAIN = value
+    if value == "claude" and brain.available() and not brain.running():
+        threading.Thread(target=brain.start, daemon=True).start()
+
+
+def _set_effort(value):
+    agent.EFFORT = value
+    if brain.running():
+        brain.restart()           # takes effect in a fresh Claude session
+
+
+settings.register(
+    "brain",
+    "Which brain thinks for JARVIS: claude (a Claude agent, smartest, needs internet) "
+    "or gemma (runs on this PC, works offline). 'Switch to Gemma' -> gemma.",
+    "choice", lambda: BRAIN, _set_brain, choices=["claude", "gemma"])
+settings.register(
+    "private_mode",
+    "Privacy mode. ON = nothing leaves this PC: Claude/the cloud is never used for "
+    "thinking or for looking at the screen. Turn ON when the user mentions anything "
+    "sensitive, private, confidential, or says not to use Claude/the cloud/online AI. "
+    "Turn OFF when they say it's fine to use Claude again.",
+    "bool", lambda: cloud.PRIVATE_MODE, lambda v: setattr(cloud, "PRIVATE_MODE", v))
+settings.register(
+    "approvals",
+    "How JARVIS gets the user's OK for commands, file changes, emails and calendar "
+    "events: all_at_once = list everything he's about to do and ask once; one_by_one "
+    "= ask before each step. 'You don't have to ask me every time' -> all_at_once; "
+    "'ask me before each thing' -> one_by_one.",
+    "choice", lambda: APPROVALS, _set_global("APPROVALS"),
+    choices=["all_at_once", "one_by_one"])
+settings.register(
+    "claude_effort",
+    "How hard the Claude brain thinks: low (quickest replies), medium, or high "
+    "(slower, more thorough). Changing it starts a fresh conversation.",
+    "choice", lambda: agent.EFFORT, _set_effort, choices=["low", "medium", "high"])
+settings.register(
+    "cloud_eyes",
+    "Let Claude look at the screen for hard reading (text, errors, code). OFF = only "
+    "the local model looks at screenshots.",
+    "bool", lambda: tools.CLOUD_EYES, lambda v: setattr(tools, "CLOUD_EYES", v))
+settings.register(
+    "voice_replies",
+    "Speak replies out loud. OFF = text only on screen (he can still hear the user).",
+    "bool", lambda: SPEAK_REPLIES, _set_global("SPEAK_REPLIES"))
+settings.register(
+    "speaking_speed",
+    "How fast JARVIS talks: 0.7 (slow) to 1.5 (fast); 1.0 is normal. 'Talk faster' "
+    "= current + 0.1, 'slower' = current - 0.1.",
+    "number", lambda: voice.KOKORO_SPEED, _set_speed, low=0.7, high=1.5)
+settings.register(
+    "deep_thinking",
+    "Gemma (the local brain) thinks before answering: smarter but much slower replies.",
+    "bool", lambda: gemma.THINKING, lambda v: setattr(gemma, "THINKING", v))
+settings.register(
+    "pause_seconds",
+    "How long JARVIS keeps listening after the user goes quiet before he answers, so "
+    "a pause mid-thought doesn't cut them off (0 = answer as soon as they stop, up to "
+    "4). 'You keep cutting me off' / 'give me longer to finish' = current + 0.5; "
+    "'you take too long to answer' = current - 0.5.",
+    "number", lambda: voice.PAUSE_SECONDS, lambda v: setattr(voice, "PAUSE_SECONDS", v),
+    low=0, high=4)
+settings.register(
+    "follow_up_seconds",
+    "Seconds JARVIS keeps listening after replying, so the user can continue without "
+    "saying his name (0 = always require 'JARVIS').",
+    "number", lambda: FOLLOW_UP_SECONDS, _set_global("FOLLOW_UP_SECONDS"), low=0, high=30)
+settings.register(
+    "real_mouse",
+    "Whether JARVIS may borrow the user's REAL mouse and keyboard (for hover-only "
+    "controls like video players, keyboard shortcuts, apps that ignore background "
+    "control): off = never, ask = ask first each time (default), on = whenever needed "
+    "without asking. He always puts the pointer and window back afterwards.",
+    "choice", lambda: desktop.REAL_MOUSE, lambda v: setattr(desktop, "REAL_MOUSE", v),
+    choices=["off", "ask", "on"])
+settings.register(
+    "show_moods",
+    "Print the mood tags under each reply on screen.",
+    "bool", lambda: SHOW_EMOTIONS, _set_global("SHOW_EMOTIONS"))
+
+tools.FUNCTIONS["change_setting"] = settings.change_setting
+tools.FUNCTIONS["list_settings"] = settings.list_settings
+tools.TOOLS.extend(settings.tool_definitions())
+tools.FUNCTIONS.update(memory.FUNCTIONS)      # remember, recall, forget, link_memories...
+tools.TOOLS.extend(memory.TOOLS)
+
+
+# ==========================================
+# COMMANDS
+# ==========================================
+
+def handle(user_input, uncertain=False):
+    """Run one command or question. uncertain = JARVIS wasn't addressed by name.
+    Returns "exit" (shut down), "ignored" (it wasn't for him), "go on" (you were
+    cut off mid-sentence) or "done"."""
+    global SPEAK_REPLIES
+    command = user_input.lower().strip(" .,!?")
+
+    if not uncertain:
+        if command in ("exit", "goodbye", "shut down", "shutdown"):
+            print("\nJARVIS: Shutting down. Until next time.")
+            say("Shutting down. Until next time, sir.")
+            return "exit"
+        if command in ("clear", "clear memory"):
+            reset_memory()
+            print("\nJARVIS: Conversation memory cleared.\n")
+            say("Memory cleared.")
+            return "done"
+        if command in ("voice off", "voice on"):
+            SPEAK_REPLIES = command.endswith("on")
+            settings.save()
+            state = "enabled" if SPEAK_REPLIES else "disabled"
+            print(f"\nJARVIS: Voice output {state}.\n")
+            say(f"Voice output {state}.")
+            return "done"
+        if command in ("mics", "change mic", "change microphone"):
+            def read_typed(prompt):
+                print(prompt, end="", flush=True)
+                return typed.get()          # the keyboard thread owns input()
+            voice.setup_mic(read_line=read_typed, force=True)
+            say("Microphone updated.")
+            return "done"
+
+    return ask_jarvis(user_input, uncertain) or "done"
+
+
+def hear_the_rest(outcome):
+    """If the brain said you were cut off mid-sentence, listen for the rest."""
+    while outcome == "go on":
+        more = voice.listen(timeout=6, show=False)
+        if not more:
+            return "done"
+        print(f"You (spoken): {more}")
+        outcome = handle(more)
+    return outcome
+
+
+def keyboard_reader(typed):
+    """Background thread: anything typed + ENTER goes into the queue."""
+    while True:
+        try:
+            line = input().strip()
+        except (EOFError, KeyboardInterrupt):
+            typed.put("exit")
+            return
+        if line:
+            typed.put(line)
+
+
+# ==========================================
+# MAIN PROGRAM
+# ==========================================
+
+def main():
+    settings.load()     # settings you changed by voice last time
+    voice.setup_mic()   # saved mic if plugged in, otherwise ask which one
+    startup()
+    # Load the brain, the voice and speech recognition all at once. With the
+    # Claude brain, Gemma isn't loaded (your graphics card stays free); he only
+    # loads if he's needed as the backup.
+    print("(Starting up...)")
+    first_brain = brain.start if use_agent() else lambda: gemma.preload(instructions(gemma.MEMORY_BUDGET, gemma_mind))
+    loaders = [threading.Thread(target=first_brain),
+               threading.Thread(target=voice.warm_up)]
+    for loader in loaders:
+        loader.start()
+    voice.warm_up_listening()  # Vosk + Whisper
+    for loader in loaders:
+        loader.join()
+    say("JARVIS online. How may I assist you, sir?")
+
+    threading.Thread(target=keyboard_reader, args=(typed,), daemon=True).start()
+
+    while True:
+        try:
+            print('[Waiting for "JARVIS"...]')
+            source, text = voice.wait_for_wake_word(typed)
+
+            uncertain = source == "mentioned"   # "I told Jarvis..." vs "Jarvis, ..."
+            if source == "typed":
+                print(f"You: {text}")
+            elif uncertain:
+                print(f"You (mentioned JARVIS): {text}")
+            else:
+                if not text:
+                    # Just his name: acknowledge, then listen for the command
+                    print("JARVIS: Yes, sir?")
+                    say("Yes, sir?")
+                    text = voice.listen()
+                    if not text:
+                        print("(Didn't catch anything.)\n")
+                        continue
+                print(f"You (spoken): {text}")
+
+            outcome = hear_the_rest(handle(text, uncertain))
+            if outcome == "exit":
+                break
+            if outcome == "ignored":
+                continue                       # not for him: back to waiting for his name
+
+            # Follow-up window: keep talking without saying his name again. You
+            # might be talking to someone else now, so the brain judges that.
+            while FOLLOW_UP_SECONDS > 0 and typed.empty():
+                print(f"[Listening for a follow-up for {FOLLOW_UP_SECONDS}s...]")
+                text = voice.listen(timeout=FOLLOW_UP_SECONDS, show=False)
+                if not text:
+                    break
+                print(f"You (spoken): {text}")
+                outcome = hear_the_rest(handle(text, uncertain=True))
+                if outcome == "exit":
+                    return
+                if outcome == "ignored":
+                    break
+
+        except KeyboardInterrupt:
+            print("\n\nJARVIS: Shutting down.")
+            break
+        except Exception as error:
+            print(f"\nJARVIS: Microphone problem: {error}")
+            print("Retrying in 3 seconds...\n")
+            time.sleep(3)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,775 @@
+"""
+JARVIS voice module: speaking (text-to-speech) and listening (speech-to-text).
+
+Speaking:  "kokoro" = Kokoro, a natural British voice that runs on this PC (offline).
+           "edge"   = Microsoft "Ryan" neural voice (natural, needs internet).
+           If Kokoro fails, JARVIS falls back: edge -> the built-in Windows voice.
+Listening: Vosk offline speech recognition through your microphone.
+"""
+
+import asyncio
+import ctypes
+import hashlib
+import itertools
+import json
+import os
+import queue
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import winsound
+
+# ==========================================
+# VOICE SETTINGS
+# ==========================================
+
+TTS_ENGINE = "kokoro"            # "kokoro" (natural, offline) or "edge" (Ryan, online)
+
+_HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the JARVIS folder
+
+# Kokoro (natural local voice). British men: bm_george, bm_lewis, bm_daniel, bm_fable
+# (women: bf_emma, bf_alice, bf_isabella, bf_lily). Hear them all: python compare_kokoro.py
+# Blend voices for a different tone, e.g. "bm_daniel:0.7+bm_george:0.3" (70% Daniel, 30% George).
+# Daniel = crisp and brisk; George = lighter and more expressive. Together: a light, crisp RP
+# butler-AI. For plain Daniel use "bm_daniel".
+KOKORO_VOICE = "bm_daniel:0.6+bm_george:0.4"
+# Intonation (rise and fall, rhythm) borrowed from other voices, while keeping the
+# sound of KOKORO_VOICE. Daniel alone is quite monotone; this gives ~37% more
+# expression. "" = off. More expressive but slightly American: "bm_fable:0.5+am_fenrir:0.5"
+KOKORO_PROSODY = "bm_fable:0.5+bm_george:0.5"
+KOKORO_SPEED = 1.08             # average pace. 1.0 = normal; lower = calmer, higher = brisker
+KOKORO_MOOD_STRENGTH = 1.6      # how strongly moods change his delivery (1 = subtle,
+                                 # 1.6 = clear, 2 = dramatic). His pitch never changes.
+# Forced pitch reshaping after the voice is made (questions rising at the end).
+# OFF: lifting the pitch afterwards made him sound strangled and crunchy, because
+# Kokoro ends sentences in a low creak and raising a creak sounds harsh. Questions
+# now get a natural, livelier melody from the voice model itself instead.
+KOKORO_QUESTION_RISE = 0.0       # semitones to force a yes/no question up at the end (0 = off)
+KOKORO_STATEMENT_FALL = 0.0      # semitones to force a statement down at the end (0 = off)
+KOKORO_TEMPO_VARIETY = 0.07    # how much his pace varies sentence to sentence (0 = metronome,
+                                 # 0.07 = natural, 0.12 = very lively). Short lines come out
+                                 # quicker, questions and long explanations a touch slower.
+KOKORO_EFFECT = 0.5              # "AI assistant" sheen: 0 = clean voice, 0.5 = subtle, 1 = strong
+KOKORO_CLAUSE_PAUSE = 0.15       # seconds to pause at commas (Kokoro default 0.1)
+KOKORO_SENTENCE_PAUSE = 0.3      # seconds to pause between sentences (default 0.25)
+KOKORO_PYTHON = os.path.join(_HERE, "kokoro", "env", "Scripts", "python.exe")
+KOKORO_SERVER = os.path.join(_HERE, "kokoro", "kokoro_server.py")
+
+# Edge (online Ryan voice, used as backup)
+TTS_VOICE = "en-GB-RyanNeural"   # try "en-GB-ThomasNeural" for a different British voice
+TTS_RATE = "+5%"                 # speaking speed, e.g. "-10%" slower, "+15%" faster
+# Speech recognition. Vosk (small, always on) listens for "JARVIS" and notices when
+# you stop talking; Whisper (accurate) then transcribes what you actually said.
+USE_WHISPER = True
+WHISPER_MODEL = "base.en"        # "base.en" ~0.5s per command; "small.en" ~1.5s, slightly better
+WHISPER_THREADS = 8              # processor threads Whisper may use
+WHISPER_SERVER = os.path.join(_HERE, "whisper", "whisper_server.py")
+# Words you say a lot - names, apps, places. Whisper will favour these spellings.
+WHISPER_HINTS = ("JARVIS, sir, Spotify, Discord, Steam, YouTube, Chrome, VS Code, Ollama, "
+                 "Gemma, Minecraft, Roblox, Valheim, Terraria, War Thunder, Bambu Studio, "
+                 "PrusaSlicer, FL Studio.")
+LISTEN_TIMEOUT = 10             # seconds to wait for you to start talking
+# How long to keep listening after you go quiet before JARVIS treats it as the
+# end of what you're saying. The speech recogniser decides after ~0.5s of
+# silence; this is EXTRA time on top, so a pause mid-thought doesn't cut you off.
+# If you start talking again within it, it all counts as one request.
+# Changeable by voice: "give me a bit longer to finish" (setting pause_seconds).
+PAUSE_SECONDS = 0.8
+# When the last word leaves the sentence hanging ("what's the weather like
+# and...", "open the..."), wait this much longer again: you're probably not done.
+UNFINISHED_EXTRA = 1.5
+TRAILING_WORDS = set('''
+and or but so because if when while then than that which who whose where to of
+for with from into onto about like as at by in on the a an my your his her their
+our its this these those some any um uh er erm hmm also plus is are was were be
+can could would should will shall do does did have has had not if whether
+'''.split())
+
+
+def _pause_for(heard):
+    """Seconds to wait for more after this much speech: longer when it trails off."""
+    words = " ".join(heard).split()
+    if words and words[-1] in TRAILING_WORDS:
+        return PAUSE_SECONDS + UNFINISHED_EXTRA
+    return PAUSE_SECONDS
+SAMPLE_RATE = 16000
+
+# Which microphone to use. Picked at startup by setup_mic() and remembered in
+# mic.json. None = Windows default. Type 'mics' in JARVIS to pick a different one.
+MIC_DEVICE = None
+MIC_FILE = os.path.join(_HERE, "mic.json")
+
+
+def mic_name():
+    import sounddevice as sd
+    return sd.query_devices(MIC_DEVICE, kind="input")["name"]
+
+
+def available_mics():
+    """Microphones plugged in right now, as [(device_index, name)]."""
+    import sounddevice as sd
+    sd._terminate(); sd._initialize()   # rescan, so newly plugged-in mics show up
+    mme = next(i for i, api in enumerate(sd.query_hostapis()) if api["name"] == "MME")
+    return [(i, d["name"]) for i, d in enumerate(sd.query_devices())
+            if d["hostapi"] == mme and d["max_input_channels"] > 0
+            and "Sound Mapper" not in d["name"]]
+
+
+def list_mics():
+    return [name for _, name in available_mics()]
+
+
+def _mic_level(index, seconds=0.6):
+    """How loud a mic is right now (0 = silent). None if it won't open."""
+    import numpy as np
+    import sounddevice as sd
+    try:
+        rec = sd.rec(int(SAMPLE_RATE * seconds), samplerate=SAMPLE_RATE, channels=1,
+                     dtype="int16", device=index)
+        sd.wait()
+        return int(np.abs(rec.astype(np.int32)).max())
+    except Exception:
+        return None
+
+
+def _saved_mic():
+    try:
+        with open(MIC_FILE, encoding="utf-8") as f:
+            return json.load(f).get("name")
+    except (OSError, ValueError):
+        return None
+
+
+def _save_mic(name):
+    with open(MIC_FILE, "w", encoding="utf-8") as f:
+        json.dump({"name": name}, f, indent=2)
+
+
+def setup_mic(read_line=input, force=False):
+    """Use the saved mic if it's plugged in; otherwise list the mics, test each
+    one's sound level, and let you pick. The choice is saved to mic.json."""
+    global MIC_DEVICE
+    mics = available_mics()
+    if not mics:
+        MIC_DEVICE = None
+        print("Microphone: none detected. Plug one in, then type 'mics'.")
+        return
+
+    saved = _saved_mic()
+    if not force:
+        for index, name in mics:
+            if name == saved:
+                MIC_DEVICE = index
+                return
+        if saved:
+            print(f"Your saved microphone '{saved}' isn't plugged in.")
+
+    print("\nMicrophones found (testing each one - say something!):")
+    for number, (index, name) in enumerate(mics, 1):
+        level = _mic_level(index)
+        if level is None:
+            status = "won't open"
+        elif level > 1500:
+            status = "HEARING YOU"
+        elif level > 200:
+            status = "quiet sound"
+        else:
+            status = "silent"
+        print(f"  {number}. {name}   [{status}]")
+
+    while True:
+        choice = read_line(f"Pick a microphone (1-{len(mics)}): ").strip()
+        if choice.isdigit() and 1 <= int(choice) <= len(mics):
+            index, name = mics[int(choice) - 1]
+            break
+        print("Please type one of the numbers above.")
+
+    MIC_DEVICE = index
+    _save_mic(name)
+    print(f"Microphone set to '{name}' and saved.\n")
+
+
+# ==========================================
+# SPEAKING
+# ==========================================
+
+def clean_for_speech(text):
+    """Strip markdown symbols so JARVIS doesn't read out asterisks and hashes."""
+    text = re.sub(r"```.*?```", " (code omitted) ", text, flags=re.S)
+    text = re.sub(r"[*_#`>|]", "", text)
+    text = re.sub(r"\[(.*?)\]\(.*?\)", r"\1", text)   # [link](url) -> link
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _play_mp3(path):
+    """Play an mp3 with Windows' built-in media player API (no extra installs)."""
+    winmm = ctypes.windll.winmm
+    alias = f"jarvis{int(time.time() * 1000)}"
+    winmm.mciSendStringW(f'open "{path}" type mpegvideo alias {alias}', None, 0, None)
+    winmm.mciSendStringW(f"play {alias} wait", None, 0, None)
+    winmm.mciSendStringW(f"close {alias}", None, 0, None)
+
+
+def _play_audio(path):
+    if path.endswith(".wav"):
+        winsound.PlaySound(path, winsound.SND_FILENAME)
+    else:
+        _play_mp3(path)
+
+
+class _Kokoro:
+    """
+    Keeps the Kokoro voice server (kokoro/kokoro_server.py, Python 3.12) running
+    in the background so the voice only loads once. We send it one JSON line per
+    sentence; it replies with the wav file path.
+    """
+
+    def __init__(self):
+        self.proc = None
+        self.lock = threading.Lock()
+        self.counter = itertools.count()
+        self.out_dir = os.path.join(tempfile.gettempdir(), "jarvis_kokoro")
+        os.makedirs(self.out_dir, exist_ok=True)
+
+    def _start(self):
+        if not (os.path.exists(KOKORO_PYTHON) and os.path.exists(KOKORO_SERVER)):
+            raise FileNotFoundError("Kokoro isn't installed in the kokoro folder")
+        self.proc = subprocess.Popen(
+            [KOKORO_PYTHON, "-I", KOKORO_SERVER, KOKORO_VOICE, str(KOKORO_SPEED),
+             str(KOKORO_CLAUSE_PAUSE), str(KOKORO_SENTENCE_PAUSE), str(KOKORO_EFFECT),
+             KOKORO_PROSODY, str(KOKORO_TEMPO_VARIETY), str(KOKORO_MOOD_STRENGTH),
+             str(KOKORO_QUESTION_RISE), str(KOKORO_STATEMENT_FALL)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", bufsize=1, cwd=os.path.dirname(KOKORO_SERVER),
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+
+    def synthesize(self, text, emotion="neutral"):
+        with self.lock:
+            if self.proc is None or self.proc.poll() is not None:
+                self._start()
+            path = os.path.join(self.out_dir, f"say_{next(self.counter) % 50}.wav")
+            request = {"text": text, "output_file": path, "emotion": emotion}
+            self.proc.stdin.write(json.dumps(request) + "\n")
+            self.proc.stdin.flush()
+            reply = self.proc.stdout.readline().strip()   # the file path when done
+            if not reply:
+                self.proc = None
+                raise RuntimeError("Kokoro stopped unexpectedly")
+            if reply.startswith("ERROR"):
+                raise RuntimeError(reply)
+        return path
+
+    def stop(self):
+        _kill_tree(self.proc)
+        self.proc = None
+
+
+def _kill_tree(proc):
+    """Stop a background server AND the real Python it launched (venv starts two)."""
+    if proc and proc.poll() is None:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+_kokoro = _Kokoro()
+_kokoro_broken = False   # once Kokoro fails, stay on the backup so the voice doesn't flip
+
+
+def _use_kokoro():
+    return TTS_ENGINE == "kokoro" and not _kokoro_broken
+
+
+def warm_up():
+    """Start the voice ahead of time so the first reply isn't slower."""
+    global _kokoro_broken
+    if _use_kokoro():
+        try:
+            _kokoro.synthesize("Ready.")
+        except Exception as error:
+            _kokoro_broken = True
+            print(f"(Voice warning: Kokoro unavailable, using online voice: {error})")
+
+
+def _synthesize(text, emotion="neutral"):
+    """Turn text into an audio file with the chosen voice. Returns the file path."""
+    global _kokoro_broken
+    if _use_kokoro():
+        try:
+            return _kokoro.synthesize(text, emotion)
+        except Exception as error:
+            _kokoro_broken = True
+            print(f"\n(Voice warning: Kokoro failed, switching to online voice: {error})")
+    return _synthesize_edge(text)
+
+
+def _synthesize_edge(text):
+    """Turn text into an mp3 file with Microsoft's neural voice."""
+    import edge_tts
+
+    # Cache each spoken phrase, so repeated lines like "Yes, sir?" play instantly
+    key = hashlib.md5(f"{TTS_VOICE}|{TTS_RATE}|{text}".encode()).hexdigest()
+    cache_dir = os.path.join(tempfile.gettempdir(), "jarvis_voice_cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    path = os.path.join(cache_dir, key + ".mp3")
+    if not os.path.exists(path):
+        asyncio.run(edge_tts.Communicate(text, TTS_VOICE, rate=TTS_RATE).save(path))
+    return path
+
+
+def _speak_neural(text):
+    _play_audio(_synthesize(text))
+
+
+def _speak_offline(text):
+    import pyttsx3
+
+    engine = pyttsx3.init()
+    engine.setProperty("rate", 185)
+    engine.say(text)
+    engine.runAndWait()
+
+
+def speak(text):
+    text = clean_for_speech(strip_emotions(text))
+    if not text:
+        return
+    try:
+        _speak_neural(text)
+    except Exception as error:
+        print(f"\n(Voice warning: using basic Windows voice for this line: {error})")
+        _speak_offline(text)
+
+
+# ==========================================
+# EMOTIONS
+# ==========================================
+# JARVIS marks his mood with tags like [amused] in his reply. The tags are
+# removed from what you see and hear; they only change HOW he says things
+# (pace, pitch, volume, pauses - see EMOTIONS in kokoro/kokoro_server.py).
+
+EMOTIONS = ("neutral", "warm", "happy", "amused", "excited", "proud", "curious",
+            "surprised", "calm", "concerned", "serious", "sad", "apologetic",
+            "nervous", "annoyed", "sarcastic")
+_EMOTION_TAG = re.compile(r"\[\s*(" + "|".join(EMOTIONS) + r")\s*\]\s*", re.I)
+
+
+def strip_emotions(text):
+    return _EMOTION_TAG.sub("", text)
+
+
+class EmotionFilter:
+    """Removes emotion tags from streamed text for display (tags may arrive in pieces)."""
+
+    def __init__(self):
+        self.held = ""
+        self.last_was_space = True   # True at the start, so leading spaces are dropped
+
+    def _tidy(self, text):
+        """Strip tags and avoid the double spaces a removed tag leaves behind."""
+        text = re.sub(r" {2,}", " ", strip_emotions(text))
+        if self.last_was_space:
+            text = text.lstrip(" ")
+        if text:
+            self.last_was_space = text.endswith((" ", "\n"))
+        return text
+
+    def feed(self, piece):
+        text = self.held + piece
+        # Hold back a possible tag that hasn't finished arriving yet, e.g. "[amu"
+        cut = text.rfind("[")
+        if cut != -1 and "]" not in text[cut:] and len(text) - cut < 14:
+            self.held, text = text[cut:], text[:cut]
+        else:
+            self.held = ""
+        return self._tidy(text)
+
+    def flush(self):
+        text, self.held = self.held, ""
+        return self._tidy(text)
+
+
+class StreamingSpeaker:
+    """
+    Speaks a reply sentence-by-sentence WHILE the AI is still writing it.
+
+    feed() takes text as it streams in. Each time a sentence is complete it is
+    sent off to be voiced. One thread prepares the audio for upcoming sentences
+    while another plays the current one, so there are no gaps.
+    Call finish() at the end; it waits until JARVIS has stopped talking.
+    """
+
+    _SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+    # For the very first chunk, also break at a comma so he starts talking sooner
+    _FIRST_CLAUSE = re.compile(r"^(\S+(?:\s+\S+){2,}?,)\s+(.*)$", re.S)
+    # After the first sentence, voice sentences in groups up to about this many
+    # characters. Kokoro shapes the tone across the whole group, so he flows from
+    # one sentence into the next instead of "resetting" every sentence.
+    GROUP_CHARS = 160
+
+    def __init__(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.buffer = ""
+        self.pending = ""      # finished sentences waiting to be grouped
+        self.pending_emotion = "neutral"
+        self.emotion = "neutral"   # current mood; set by tags like [amused]
+        self.started = False
+        # Several sentences are voiced at the same time; they still play in order
+        self.pool = ThreadPoolExecutor(max_workers=3)
+        self.to_play = queue.Queue()
+        self.play_thread = threading.Thread(target=self._play_loop, daemon=True)
+        self.play_thread.start()
+
+    def feed(self, text):
+        self.buffer += text
+        # Splitting at a comma starts speech sooner, but each clip is voiced as its
+        # own sentence, which makes the pitch jump. Only worth it for the slower
+        # online voice; Kokoro is fast enough to wait for the full sentence.
+        if not self.started and TTS_ENGINE == "edge":
+            match = self._FIRST_CLAUSE.match(self.buffer)
+            if match and not self._SENTENCE_END.search(match.group(1)):
+                self._queue(match.group(1))
+                self.buffer = match.group(2)
+        parts = self._SENTENCE_END.split(self.buffer)
+        # Everything except the last part is a finished sentence
+        for sentence in parts[:-1]:
+            self._add_sentence(sentence)
+        self.buffer = parts[-1]
+
+    def _split_by_emotion(self, sentence):
+        """'[amused] Ha. [serious] However...' -> [('amused', 'Ha.'), ('serious', 'However...')]"""
+        pieces = []
+        last = 0
+        for tag in _EMOTION_TAG.finditer(sentence):
+            if sentence[last:tag.start()].strip():
+                pieces.append((self.emotion, sentence[last:tag.start()]))
+            self.emotion = tag.group(1).lower()
+            last = tag.end()
+        if sentence[last:].strip():
+            pieces.append((self.emotion, sentence[last:]))
+        return pieces
+
+    def _add_sentence(self, sentence):
+        for emotion, text in self._split_by_emotion(sentence):
+            if not self.started:
+                self._queue(text, emotion)        # first sentence alone: start talking ASAP
+                continue
+            # Only group sentences that share a mood
+            if self.pending and emotion != self.pending_emotion:
+                self._queue(self.pending, self.pending_emotion)
+                self.pending = ""
+            # Questions and exclamations get their own clip, so the rise at the
+            # end lands on them (the voice shapes the END of each clip)
+            if text.rstrip().endswith(("?", "!")):
+                if self.pending:
+                    self._queue(self.pending, self.pending_emotion)
+                    self.pending = ""
+                self._queue(text, emotion)
+                continue
+            self.pending = f"{self.pending} {text}".strip()
+            self.pending_emotion = emotion
+            if len(self.pending) >= self.GROUP_CHARS * 0.6:
+                self._queue(self.pending, self.pending_emotion)
+                self.pending = ""
+
+    def finish(self):
+        tail = self.buffer
+        self.buffer = ""
+        if tail.strip():
+            self._add_sentence(tail)
+        if self.pending:
+            self._queue(self.pending, self.pending_emotion)
+        self.pending = ""
+        self.to_play.put(None)
+        self.play_thread.join()
+        self.pool.shutdown(wait=False)
+
+    def _queue(self, sentence, emotion="neutral"):
+        sentence = clean_for_speech(strip_emotions(sentence))
+        if re.search(r"\w", sentence):
+            self.started = True
+            self.to_play.put((sentence, self.pool.submit(_synthesize, sentence, emotion)))
+
+    def _play_loop(self):
+        while (item := self.to_play.get()) is not None:
+            sentence, future = item
+            try:
+                _play_audio(future.result(timeout=15))
+            except Exception as error:
+                print(f"\n(Voice warning: using basic Windows voice for this line: {error})")
+                try:
+                    _speak_offline(sentence)
+                except Exception:
+                    pass
+
+
+# ==========================================
+# LISTENING
+# ==========================================
+
+_model = None
+
+
+def _get_model():
+    global _model
+    if _model is None:
+        from vosk import Model, SetLogLevel
+
+        SetLogLevel(-1)  # hide Vosk's debug spam
+        print("(Loading speech recognition...)")
+        _model = Model(lang="en-us")
+    return _model
+
+
+def _open_mic(audio):
+    import sounddevice as sd
+
+    def callback(indata, frames, time_info, status):
+        audio.put(bytes(indata))
+
+    # 4000 samples = a quarter second per chunk, so JARVIS reacts quickly
+    return sd.RawInputStream(samplerate=SAMPLE_RATE, blocksize=4000, dtype="int16",
+                             channels=1, callback=callback, device=MIC_DEVICE)
+
+
+# ------------------------------------------
+# Whisper: accurate transcription of what you say (runs in the background)
+# ------------------------------------------
+
+class _Whisper:
+    """Keeps the Whisper server (whisper/whisper_server.py, Python 3.12) running."""
+
+    def __init__(self):
+        self.proc = None
+        self.lock = threading.Lock()
+        self.broken = False
+        self.wav = os.path.join(tempfile.gettempdir(), "jarvis_heard.wav")
+
+    def _start(self):
+        if not (os.path.exists(KOKORO_PYTHON) and os.path.exists(WHISPER_SERVER)):
+            raise FileNotFoundError("Whisper isn't installed")
+        self.proc = subprocess.Popen(
+            [KOKORO_PYTHON, "-I", WHISPER_SERVER, WHISPER_MODEL, str(WHISPER_THREADS)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", bufsize=1, cwd=os.path.dirname(WHISPER_SERVER),
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        if not json.loads(self.proc.stdout.readline() or "{}").get("ready"):
+            raise RuntimeError("Whisper failed to start")
+
+    def transcribe(self, pcm):
+        """pcm: raw 16 kHz 16-bit mono audio bytes. Returns the text."""
+        import wave
+
+        with self.lock:
+            if self.proc is None or self.proc.poll() is not None:
+                self._start()
+            with wave.open(self.wav, "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(SAMPLE_RATE)
+                w.writeframes(pcm)
+            self.proc.stdin.write(json.dumps({"audio_file": self.wav, "hints": WHISPER_HINTS}) + "\n")
+            self.proc.stdin.flush()
+            reply = json.loads(self.proc.stdout.readline() or '{"error": "Whisper stopped"}')
+        if "error" in reply:
+            raise RuntimeError(reply["error"])
+        return reply["text"]
+
+    def stop(self):
+        _kill_tree(self.proc)
+        self.proc = None
+
+
+_whisper = _Whisper()
+
+
+def shutdown():
+    """Stop the background voice and Whisper servers."""
+    for server in (_kokoro, _whisper):
+        try:
+            server.stop()
+        except Exception:
+            pass
+
+
+import atexit  # noqa: E402
+atexit.register(shutdown)   # always clean up the background servers when JARVIS exits
+
+
+def warm_up_listening():
+    """Load both recognizers up front so the first command isn't slow."""
+    _get_model()
+    if USE_WHISPER:
+        try:
+            with _whisper.lock:
+                if _whisper.proc is None or _whisper.proc.poll() is not None:
+                    _whisper._start()
+        except Exception as error:
+            _whisper.broken = True
+            print(f"(Speech warning: Whisper unavailable, using basic recognition: {error})")
+
+
+def _transcribe(pcm, fallback_text):
+    """Accurate transcript of the recorded audio, or Vosk's guess if Whisper fails."""
+    if not USE_WHISPER or _whisper.broken or len(pcm) < SAMPLE_RATE * 2 * 0.3:
+        return fallback_text
+    try:
+        return _whisper.transcribe(pcm)
+    except Exception as error:
+        _whisper.broken = True
+        print(f"\n(Speech warning: Whisper failed, using basic recognition: {error})")
+        return fallback_text
+
+
+def _clean_command(text):
+    """Tidy a transcript into a command: drop surrounding punctuation."""
+    return text.strip().strip(".,!?;: ").strip()
+
+
+def listen(timeout=LISTEN_TIMEOUT, show=True):
+    """Record until you've finished talking (allowing pauses of up to
+    PAUSE_SECONDS). Returns the text heard ('' if nothing)."""
+    from vosk import KaldiRecognizer
+
+    recognizer = KaldiRecognizer(_get_model(), SAMPLE_RATE)
+    audio = queue.Queue()
+    recorded, heard, done_at = [], [], None
+
+    if show:
+        print("[Listening...]")
+    started = time.time()
+    with _open_mic(audio):
+        while True:
+            chunk = audio.get()
+            recorded.append(chunk)
+            if recognizer.AcceptWaveform(chunk):
+                # The recogniser thinks a sentence ended. Wait a little longer in
+                # case you're only pausing.
+                rough = json.loads(recognizer.Result()).get("text", "")
+                if rough:
+                    heard.append(rough)
+                    done_at = time.time() + _pause_for(heard)
+                elif not heard:
+                    recorded = recorded[-2:]   # keep a little lead-in, drop the silence
+            elif json.loads(recognizer.PartialResult()).get("partial"):
+                done_at = None                 # still talking
+            elif not heard:
+                if time.time() - started > timeout:
+                    return ""
+                recorded = recorded[-2:]
+            if heard and done_at and time.time() >= done_at:
+                # Whisper works out what you actually said, from the whole recording
+                return _clean_command(_transcribe(b"".join(recorded), " ".join(heard)))
+
+
+# ==========================================
+# WAKE WORD ("JARVIS")
+# ==========================================
+
+WAKE_WORDS = ("jarvis",)
+# How Whisper may spell the name when it mishears it slightly
+_WAKE_IN_TRANSCRIPT = re.compile(r"\b(jarvis|jarvas|jervis|javis|jarviss|jarves)\b[\s,.!?]*", re.I)
+
+
+def _after_wake_word(text):
+    """'hey jarvis what time is it' -> 'what time is it'. None if no wake word."""
+    words = text.split()
+    for i, word in enumerate(words):
+        if word in WAKE_WORDS:
+            return " ".join(words[i + 1:])
+    return None
+
+
+def _split_wake(transcript, said):
+    """(command, direct). direct = the name was used to address JARVIS: at the
+    start ("Jarvis, ...", "hey Jarvis ...") or the end ("..., Jarvis"). Otherwise
+    he was only mentioned ("I told Jarvis to..."), and the whole sentence is
+    returned so the brain can judge whether it was meant for him."""
+    match = _WAKE_IN_TRANSCRIPT.search(transcript)
+    if match:
+        before = transcript[:match.start()].strip(" .,!?")
+        after = transcript[match.end():].strip(" .,!?")
+        if len(before.split()) <= 2:
+            return _clean_command(after), True
+        if not after:
+            return _clean_command(before), True
+        return _clean_command(transcript), False
+    # Whisper didn't write the name: judge its position from the rough transcript
+    words = said.split()
+    i = words.index("jarvis") if "jarvis" in words else 0
+    direct = i <= 2 or i == len(words) - 1
+    rest = " ".join(words[i + 1:]) or " ".join(words[:i])
+    return (_clean_command(transcript) if rest else ""), direct
+
+
+def wait_for_wake_word(typed=None):
+    """
+    Listen constantly until someone says "JARVIS".
+
+    Returns ("voice", command) when JARVIS was addressed ("Jarvis, what time is
+    it?"); command may be "" if you just said "JARVIS". Returns ("mentioned",
+    sentence) when he was only mentioned ("I told Jarvis to..."), or ("typed",
+    text) if something was typed into the `typed` queue meanwhile.
+    """
+    from vosk import KaldiRecognizer
+
+    # Two listeners on the same audio:
+    #  - name_spotter only knows the word "jarvis" (everything else is "[unk]"),
+    #    which makes it much better at catching the name and ignoring look-alikes
+    #  - recognizer follows normal speech, to tell when you've finished talking
+    name_spotter = KaldiRecognizer(_get_model(), SAMPLE_RATE, json.dumps(["jarvis", "[unk]"]))
+    recognizer = KaldiRecognizer(_get_model(), SAMPLE_RATE)
+    audio = queue.Queue()
+    recorded = []   # audio of the current sentence, for Whisper
+    woke = False    # heard the name in the current sentence
+    heard = []      # sentences since the name, while waiting out a pause
+    done_at = None  # when the pause after the last sentence runs out
+
+    def heard_name(result_json, key):
+        return "jarvis" in json.loads(result_json).get(key, "").split()
+
+    with _open_mic(audio):
+        while True:
+            if typed is not None and not typed.empty():
+                return ("typed", typed.get())
+            try:
+                chunk = audio.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            recorded.append(chunk)
+
+            # Only trust the name spotter's FINAL verdict - its in-progress guesses
+            # briefly mistake things like "jar of..." for "jarvis"
+            if name_spotter.AcceptWaveform(chunk):
+                woke = woke or heard_name(name_spotter.Result(), "text")
+
+            if recognizer.AcceptWaveform(chunk):          # a sentence ended
+                text = json.loads(recognizer.Result()).get("text", "")
+                if heard:
+                    if text:                              # carried on after a pause
+                        heard.append(text)
+                        done_at = time.time() + _pause_for(heard)
+                else:
+                    woke = woke or heard_name(name_spotter.FinalResult(), "text")
+                    if text and (woke or _after_wake_word(text) is not None):
+                        # It's for JARVIS. Wait a little longer in case you're
+                        # only pausing, then take everything you said.
+                        heard = [text]
+                        done_at = time.time() + _pause_for(heard)
+                    else:
+                        recorded, woke = recorded[-2:], False
+                        name_spotter.Reset()
+            elif json.loads(recognizer.PartialResult()).get("partial"):
+                done_at = None if heard else done_at      # still talking
+            elif not heard:
+                recorded = recorded[-2:]   # silence: keep only a short lead-in
+
+            if heard and done_at and time.time() >= done_at:
+                said = " ".join(heard)
+                # Whisper transcribes the whole thing accurately
+                transcript = _transcribe(b"".join(recorded), said)
+                command, direct = _split_wake(transcript, said)
+                return ("voice" if direct else "mentioned", command)

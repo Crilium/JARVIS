@@ -1,0 +1,22 @@
+# ---- Private: never commit these ----
+# Google sign-in secret, your memories, settings and microphone choice
+google_client.json
+memory.db
+memory.json*
+settings.json
+mic.json
+.env
+
+# ---- Large engine files (downloaded/installed, not code) ----
+# the voice engine's Python environment, voice model (311 MB) and styles (27 MB)
+kokoro/env/
+kokoro/*.onnx
+kokoro/*.bin
+# speech-recognition models
+whisper/models/
+
+# ---- Generated ----
+__pycache__/
+*.pyc
+*.log
+logs/
