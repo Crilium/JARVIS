@@ -127,7 +127,7 @@ def _now():
 
 def _words(text):
     """Searchable words: lower case, no common words."""
-    text = re.sub(r"'s", "", str(text).lower())        # car's -> car
+    text = re.sub(r"'s\b", "", str(text).lower())        # car's -> car
     return [w for w in re.findall(r"[a-z0-9]+", text)
             if w not in STOPWORDS and (len(w) >= 3 or w.isdigit())]
 

@@ -156,13 +156,19 @@ class Reply:
         self.held = ""             # words held back while deciding
         self.deciding = True
         self.signal = None         # "ignored" / "go on" if the brain sent one
+        voice.INTERRUPTED.clear()  # a new request: nobody has cut in yet
+
+    @property
+    def interrupted(self):
+        """The user cut in while JARVIS was talking (barge-in)."""
+        return voice.INTERRUPTED.is_set()
 
     def add(self, piece):
         if not piece:
             return
         self.text += piece
-        if self.signal:
-            return                 # swallow anything after a signal
+        if self.signal or self.interrupted:
+            return                 # swallow anything after a signal or interruption
         if self.deciding:
             self.held += piece
             plain = voice.strip_emotions(self.held).strip().lower()
@@ -198,6 +204,9 @@ class Reply:
         """Finish the reply. Returns the signal, if the brain sent one."""
         self.pause()
         logfile.replied(self.signal or self.text)
+        if self.interrupted and not self.signal:
+            print("(Stopped - go ahead.)\n")
+            return "interrupted"
         if self.signal == "ignored":
             print("(That didn't sound like it was for me - staying quiet.)\n")
         elif self.signal == "go on":
@@ -242,10 +251,17 @@ def ask_claude(user_input, note=""):
     plan_ok = False                      # the user approved this request's whole plan
     try:
         for item in brain.ask(note + with_reminders(user_input, claude_mind)):
+            if reply.interrupted:
+                brain.interrupt()        # the user cut in: stop thinking and acting too
             if item[0] == "text":
                 reply.add(item[1])
             elif item[0] == "tool":
                 _, name, args, answer = item
+                if reply.interrupted:    # don't start anything new after a "stop"
+                    answer.put(json.dumps({"behavior": "deny", "message": "The user "
+                                           "interrupted."}) if name == "approve" else
+                               "Not done: the user interrupted.")
+                    continue
                 reply.pause()            # finish talking before acting or asking
                 if name == "request_approval":
                     plan_ok = approve_plan(args.get("steps") or [], answer)
@@ -312,6 +328,12 @@ def ask_gemma(user_input, note=""):
             for piece in gemma.stream(conversation, calls):
                 said += piece
                 reply.add(piece)
+                if reply.interrupted:
+                    break                # the user cut in: stop Gemma mid-answer
+            if reply.interrupted:
+                conversation.append({"role": "assistant",
+                                     "content": said + " [interrupted by the user]"})
+                break
             if not calls:
                 conversation.append({"role": "assistant", "content": said})
                 break
@@ -488,6 +510,11 @@ settings.register(
     "without asking. He always puts the pointer and window back afterwards.",
     "choice", lambda: desktop.REAL_MOUSE, lambda v: setattr(desktop, "REAL_MOUSE", v),
     choices=["off", "ask", "on"])
+settings.register(
+    "barge_in",
+    "Let the user interrupt JARVIS while he's talking by saying 'JARVIS', 'stop', "
+    "'wait', 'hold on' or 'that's enough'. OFF = he always finishes what he's saying.",
+    "bool", lambda: voice.BARGE_IN, lambda v: setattr(voice, "BARGE_IN", v))
 settings.register(
     "log_conversations",
     "Write what the user says and JARVIS's replies into his log file (for tracking "

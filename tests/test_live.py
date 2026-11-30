@@ -134,3 +134,22 @@ def test_wake_word(jarvis, monkeypatch):
     monkeypatch.setattr(voice, "_open_mic", _fake_mic(_speech("Jarvis, what time is it")))
     source, command = voice.wait_for_wake_word()
     assert source == "voice" and "time" in command.lower()
+
+
+def test_barge_in_stops_speech_and_claude(claude, monkeypatch):
+    """JARVIS starts a long answer out loud; the user says "stop" ~2.5s in."""
+    import numpy as np
+    voice.warm_up()
+    stop_word = _speech("Stop")
+    monkeypatch.setattr(voice, "_open_mic", _fake_mic(
+        np.concatenate([np.zeros(int(16000 * 2.0), np.int16), stop_word])))
+    monkeypatch.setattr(main, "SPEAK_REPLIES", True)
+    monkeypatch.setattr(voice, "BARGE_IN", True)
+    started = time.time()
+    outcome = main.handle("Count slowly from one to fifty in words, one number per sentence.")
+    took = time.time() - started
+    assert outcome == "interrupted"
+    assert took < 20, f"took {took:.1f}s - should have stopped soon after 'stop'"
+    monkeypatch.setattr(main, "SPEAK_REPLIES", False)
+    main.handle("What was I asking you to do just now? One short sentence.")
+    assert "count" in last_reply()

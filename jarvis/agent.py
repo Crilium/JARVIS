@@ -26,6 +26,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import cloud
@@ -242,6 +243,21 @@ class AgentBrain:
         self.events = queue.Queue()       # agent output + tool calls, in arrival order
         self.mcp = None
         self.proc = None
+        self.interrupting = False         # asked Claude to stop the current answer
+
+    def interrupt(self):
+        """The user cut in: stop the current answer and any actions in progress.
+        The conversation so far is kept."""
+        if not self.running() or self.interrupting:
+            return
+        self.interrupting = True
+        try:
+            self.proc.stdin.write(json.dumps({"type": "control_request",
+                                              "request_id": f"interrupt-{time.time()}",
+                                              "request": {"subtype": "interrupt"}}) + "\n")
+            self.proc.stdin.flush()
+        except OSError:
+            pass
 
     def available(self):
         return cloud.available()
@@ -363,6 +379,9 @@ class AgentBrain:
                         event.get("rate_limit_info", {}).get("status") == "rejected":
                     raise AgentError("I've reached the Claude usage limit for now.")
                 elif etype == "result":
+                    if self.interrupting:          # it stopped because we asked it to
+                        self.interrupting = False
+                        return
                     if event.get("is_error"):
                         result = str(event.get("result", ""))
                         if cloud.login_problem(result):

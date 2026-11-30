@@ -228,18 +228,104 @@ def clean_for_speech(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
+# ==========================================
+# BARGE-IN: interrupting JARVIS while he talks
+# ==========================================
+# While he's speaking, a small listener that only knows a few words runs on the
+# microphone. Hearing one of them stops him mid-word (and main.py stops the brain
+# too). To avoid stopping himself when his own voice comes out of the speakers,
+# a word is ignored if it's in what he's saying right now.
+
+BARGE_IN = True              # setting barge_in
+INTERRUPT_PHRASES = ["jarvis", "stop", "wait", "quiet", "enough", "cancel", "pause",
+                     "hold on", "shut up", "be quiet", "that's enough"]
+INTERRUPTED = threading.Event()   # set when the user cut in; cleared per request
+_speaking_now = []                # the last couple of sentences he's said (echo check)
+
+
+class InterruptListener:
+    """Listens for an interrupt phrase until stop() is called."""
+
+    def __init__(self):
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="barge-in", daemon=True)
+
+    def start(self):
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(timeout=1.5)
+
+    def _heard(self, text):
+        said = " ".join(_speaking_now).lower()
+        for phrase in INTERRUPT_PHRASES:
+            pattern = r"\b" + re.escape(phrase) + r"\b"
+            if re.search(pattern, text) and not re.search(pattern, said):
+                return phrase
+        return None
+
+    def _run(self):
+        from vosk import KaldiRecognizer
+        try:
+            recognizer = KaldiRecognizer(_get_model(), SAMPLE_RATE,
+                                         json.dumps(INTERRUPT_PHRASES + ["[unk]"]))
+            audio = queue.Queue()
+            with _open_mic(audio):
+                while not self._stop.is_set():
+                    try:
+                        chunk = audio.get(timeout=0.3)
+                    except queue.Empty:
+                        continue
+                    if recognizer.AcceptWaveform(chunk):
+                        text = json.loads(recognizer.Result()).get("text", "")
+                    else:
+                        text = json.loads(recognizer.PartialResult()).get("partial", "")
+                    phrase = self._heard(text)
+                    if phrase:
+                        log.info("Interrupted by the user (heard %r)", phrase)
+                        INTERRUPTED.set()
+                        return
+        except Exception as error:      # never let this break his speaking
+            log.warning("Barge-in listener stopped: %s", error)
+
+
+def _wait_while_playing(seconds, stop):
+    """Wait for audio to finish, or stop it early if the user interrupts."""
+    end = time.time() + seconds
+    while time.time() < end:
+        if INTERRUPTED.is_set():
+            stop()
+            return
+        time.sleep(0.03)
+
+
 def _play_mp3(path):
     """Play an mp3 with Windows' built-in media player API (no extra installs)."""
     winmm = ctypes.windll.winmm
     alias = f"jarvis{int(time.time() * 1000)}"
     winmm.mciSendStringW(f'open "{path}" type mpegvideo alias {alias}', None, 0, None)
-    winmm.mciSendStringW(f"play {alias} wait", None, 0, None)
+    length = ctypes.create_unicode_buffer(32)
+    winmm.mciSendStringW(f"status {alias} length", length, 32, None)   # milliseconds
+    winmm.mciSendStringW(f"play {alias}", None, 0, None)
+    try:
+        seconds = int(length.value or 0) / 1000 + 0.05
+    except ValueError:
+        seconds = 10
+    _wait_while_playing(seconds, lambda: winmm.mciSendStringW(f"stop {alias}", None, 0, None))
     winmm.mciSendStringW(f"close {alias}", None, 0, None)
 
 
 def _play_audio(path):
+    if INTERRUPTED.is_set():
+        return
     if path.endswith(".wav"):
-        winsound.PlaySound(path, winsound.SND_FILENAME)
+        import wave
+        with wave.open(path) as w:
+            seconds = w.getnframes() / w.getframerate() + 0.05
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+        _wait_while_playing(seconds, lambda: winsound.PlaySound(None, 0))
     else:
         _play_mp3(path)
 
@@ -446,10 +532,13 @@ class StreamingSpeaker:
         # Several sentences are voiced at the same time; they still play in order
         self.pool = ThreadPoolExecutor(max_workers=3)
         self.to_play = queue.Queue()
+        self.listener = None      # the barge-in listener, while he's talking
         self.play_thread = threading.Thread(target=self._play_loop, daemon=True)
         self.play_thread.start()
 
     def feed(self, text):
+        if INTERRUPTED.is_set():
+            return                # the user cut in: say nothing more
         self.buffer += text
         # Splitting at a comma starts speech sooner, but each clip is voiced as its
         # own sentence, which makes the pitch jump. Only worth it for the slower
@@ -512,6 +601,9 @@ class StreamingSpeaker:
         self.to_play.put(None)
         self.play_thread.join()
         self.pool.shutdown(wait=False)
+        if self.listener:
+            self.listener.stop()
+            self.listener = None
 
     def _queue(self, sentence, emotion="neutral"):
         sentence = clean_for_speech(strip_emotions(sentence))
@@ -522,6 +614,12 @@ class StreamingSpeaker:
     def _play_loop(self):
         while (item := self.to_play.get()) is not None:
             sentence, future = item
+            if INTERRUPTED.is_set():
+                future.cancel()              # don't bother preparing it
+                continue                     # drop the rest of what he was going to say
+            if BARGE_IN and self.listener is None:
+                self.listener = InterruptListener().start()
+            _speaking_now[:] = (_speaking_now + [sentence])[-2:]
             try:
                 _play_audio(future.result(timeout=15))
             except Exception as error:
