@@ -323,3 +323,19 @@ def test_barge_in_while_he_talks(jarvis, monkeypatch, phrase, should_stop):
         time.sleep(0.1)
     listener.stop()
     assert voice.INTERRUPTED.is_set() == should_stop
+
+
+def test_face_follows_a_spoken_reply(claude, monkeypatch):
+    """Thinking, then speaking with voice levels, as JARVIS answers out loud."""
+    from jarvis import face
+    seen = []
+    listener = lambda event, data: seen.append(event if event == "level" else data)
+    face.connect(listener)
+    monkeypatch.setattr(main, "SPEAK_REPLIES", True)
+    try:
+        main.handle("Say 'hello' and nothing else.")
+    finally:
+        face.disconnect(listener)
+    assert "thinking" in seen and "speaking" in seen
+    assert seen.index("thinking") < seen.index("speaking")
+    assert seen.count("level") > 5

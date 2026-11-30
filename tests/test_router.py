@@ -65,3 +65,9 @@ def test_model_switch_is_sent_only_when_it_changes(monkeypatch):
     brain.set_model("default")
     switches = [s for s in brain.proc.sent if "set_model" in s]
     assert len(switches) == 2 and '"haiku"' in switches[0] and '"default"' in switches[1]
+
+
+@pytest.mark.parametrize("message", ["Can you remind me to", "What's the weather in",
+                                     "Open the", "Tell me about"])
+def test_cut_off_messages_go_to_the_full_model(message):
+    assert router.classify(message)[0] == "complex"

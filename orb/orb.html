@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>JARVIS</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #050508; overflow: hidden; }
+    canvas { display: block; }
+    #status { position: fixed; bottom: 10px; width: 100%; text-align: center;
+              font: 11px/1 "Segoe UI", sans-serif; letter-spacing: .25em;
+              color: #4ca8e8; opacity: .45; text-transform: uppercase; }
+  </style>
+</head>
+<body>
+  <canvas id="orb"></canvas>
+  <div id="status">connecting</div>
+  <script type="module">
+    import { createOrb } from "./orb.js";
+    const orb = createOrb(document.getElementById("orb"));
+    const status = document.getElementById("status");
+    const events = new EventSource("/events");
+    events.onmessage = (message) => {
+      const event = JSON.parse(message.data);
+      if (event.type === "state") { orb.setState(event.value); status.textContent = event.value; }
+      else if (event.type === "level") orb.setLevel(event.value[0], event.value[1]);
+    };
+    events.onerror = () => { status.textContent = "offline"; orb.setState("idle"); };
+  </script>
+</body>
+</html>

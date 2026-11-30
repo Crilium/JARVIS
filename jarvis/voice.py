@@ -21,7 +21,7 @@ import threading
 import time
 import winsound
 
-from . import profile
+from . import face, profile
 from .log import log
 
 
@@ -329,14 +329,45 @@ class InterruptListener:
             log.warning("Barge-in listener stopped: %s", error)
 
 
-def _wait_while_playing(seconds, stop):
-    """Wait for audio to finish, or stop it early if the user interrupts."""
-    end = time.time() + seconds
+def _wait_while_playing(seconds, stop, tick=None):
+    """Wait for audio to finish, or stop it early if the user interrupts.
+    tick(seconds_played) is called about 30 times a second (the face's level)."""
+    started = time.time()
+    end = started + seconds
     while time.time() < end:
         if INTERRUPTED.is_set():
             stop()
             return
+        if tick:
+            tick(time.time() - started)
         time.sleep(0.03)
+
+
+def _voice_levels(path, hop=0.03):
+    """How loud a wav is over time, for the face: [(bass, mid), ...] every `hop`
+    seconds, each 0..1 (low 60-300 Hz and middle 300-3000 Hz frequencies)."""
+    import wave
+    import numpy as np
+    with wave.open(path) as w:
+        rate, channels = w.getframerate(), w.getnchannels()
+        data = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32)
+    if channels > 1:
+        data = data[::channels]
+    data /= 32768.0
+    step, size = int(rate * hop), 1024
+    freqs = np.fft.rfftfreq(size, 1 / rate)
+    low, middle = (freqs >= 60) & (freqs < 300), (freqs >= 300) & (freqs < 3000)
+    window = np.hanning(size)
+    levels = []
+    for start in range(0, max(1, len(data) - size), step):
+        spectrum = np.abs(np.fft.rfft(data[start:start + size] * window))
+        db_low = 20 * np.log10(spectrum[low].mean() + 1e-9)
+        db_mid = 20 * np.log10(spectrum[middle].mean() + 1e-9)
+        # Typical speech -> about 0.35 bass / 0.25 mid, peaks about 0.5 (the range
+        # the orb was designed for; higher flings the particles apart)
+        levels.append((float(np.clip((db_low + 15) / 80, 0, 1)),
+                       float(np.clip((db_mid + 22) / 60, 0, 1))))
+    return levels, hop
 
 
 def _play_mp3(path):
@@ -358,12 +389,21 @@ def _play_mp3(path):
 def _play_audio(path):
     if INTERRUPTED.is_set():
         return
+    face.state("speaking")
     if path.endswith(".wav"):
         import wave
         with wave.open(path) as w:
             seconds = w.getnframes() / w.getframerate() + 0.05
+        tick = None
+        if face._listeners:                      # only work out levels if a face is watching
+            try:
+                levels, hop = _voice_levels(path)
+                tick = lambda t: face.level(*levels[min(int(t / hop), len(levels) - 1)])
+            except Exception as error:
+                log.warning("Couldn't measure voice levels for the face: %s", error)
         winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
-        _wait_while_playing(seconds, lambda: winsound.PlaySound(None, 0))
+        _wait_while_playing(seconds, lambda: winsound.PlaySound(None, 0), tick)
+        face.level(0, 0)
     else:
         _play_mp3(path)
 

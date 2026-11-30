@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from jarvis import (agent, cloud, desktop, gemma, memory, profile, router, routines,
+from jarvis import (agent, cloud, desktop, face, gemma, memory, profile, router, routines,
                     settings, tools, voice)
 from jarvis import log as logfile
 from jarvis.log import log
@@ -235,6 +235,7 @@ def ask_jarvis(user_input, uncertain=False, full_model=False):
     the interview). Returns a signal ("ignored", "go on") or None. If JARVIS
     borrowed the real mouse, he gives it back at the end."""
     tools.LAST_USER_TEXT = user_input
+    face.state("thinking")
     note = MAYBE_NOT_FOR_YOU if uncertain else ""
     desktop.start_request()
     try:
@@ -458,6 +459,7 @@ def confirm(question):
     say(question)
     answer = ""
     if SPEAK_REPLIES or typed.empty():
+        face.state("listening")
         answer = voice.listen(timeout=8, show=False) or ""
     if not answer and not typed.empty():
         answer = typed.get_nowait()
@@ -633,6 +635,10 @@ settings.register(
     "bool", lambda: logfile.LOG_CONVERSATIONS,
     lambda v: setattr(logfile, "LOG_CONVERSATIONS", v))
 settings.register(
+    "show_orb",
+    "Show the orb window as JARVIS's face (takes effect next time he starts).",
+    "bool", lambda: SHOW_ORB, _set_global("SHOW_ORB"))
+settings.register(
     "show_moods",
     "Print the mood tags under each reply on screen.",
     "bool", lambda: SHOW_EMOTIONS, _set_global("SHOW_EMOTIONS"))
@@ -739,6 +745,7 @@ def next_answer(timeout=25):
     if not typed.empty():
         return typed.get()
     print("[Listening for your answer...]")
+    face.state("listening")
     answer = voice.listen(timeout=timeout, show=False)
     if answer:
         print(f"You (spoken): {answer}")
@@ -849,6 +856,26 @@ def first_run():
 INTERVIEW_AT_START = False   # set by first_run
 
 
+SHOW_ORB = True   # setting show_orb
+
+
+def start_orb():
+    """TEMPORARY: show the particle orb as JARVIS's face (the orb folder). If the
+    folder has been deleted, JARVIS simply runs without a face."""
+    if not SHOW_ORB:
+        return
+    try:
+        import orb
+    except ImportError:
+        return
+    try:
+        url = orb.start(face, profile.DATA_DIR)
+        atexit.register(orb.stop)
+        log.info("Orb running at %s", url)
+    except Exception:
+        log.exception("The orb couldn't start")
+
+
 def keyboard_reader(typed):
     """Background thread: anything typed + ENTER goes into the queue."""
     while True:
@@ -894,12 +921,14 @@ def main():
 
     threading.Thread(target=keyboard_reader, args=(typed,), daemon=True).start()
     routines.start(events)   # morning briefing, email checks, meeting reminders...
+    start_orb()              # TEMPORARY face (the orb folder); harmless if removed
     if INTERVIEW_AT_START:   # a new user asked to be interviewed during setup
         interview()
 
     while True:
         try:
             print('[Waiting for "JARVIS"...]')
+            face.state("idle")
             source, text = voice.wait_for_wake_word(typed, events)
             if source == "event":
                 outcome = run_event(text)       # JARVIS speaking up on his own
@@ -916,6 +945,7 @@ def main():
                         # Just his name: acknowledge, then listen for the command
                         print(profile.personalize("JARVIS: Yes, sir?"))
                         say("Yes, sir?")
+                        face.state("listening")
                         text = voice.listen()
                         if not text:
                             print("(Didn't catch anything.)\n")
@@ -932,6 +962,7 @@ def main():
             # might be talking to someone else now, so the brain judges that.
             while FOLLOW_UP_SECONDS > 0 and typed.empty():
                 print(f"[Listening for a follow-up for {FOLLOW_UP_SECONDS}s...]")
+                face.state("listening")
                 text = voice.listen(timeout=FOLLOW_UP_SECONDS, show=False)
                 if not text:
                     break

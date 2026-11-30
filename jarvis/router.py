@@ -75,6 +75,12 @@ def classify(message):
     words = len(text.split())
     if words > LONG_MESSAGE_WORDS:
         return "complex", f"long ({words} words)"
+    from .voice import TRAILING_WORDS
+    last = text.rstrip(" .,!?").split()[-1:] or [""]
+    if last[0] in TRAILING_WORDS:
+        # Looks cut off mid-sentence ("remind me to"): the full model is more
+        # reliable at noticing and asking for the rest ([go on])
+        return "complex", f"looks cut off ('{last[0]}')"
     for pattern in _COMPLEX:
         match = re.search(pattern, text)
         if match:
