@@ -263,3 +263,63 @@ def test_interview(claude, fresh_memory, monkeypatch):
     assert not main.INTERVIEWING
     known = fresh_memory.list_memories().lower()
     assert "austin" in known and "marcus" in known
+
+
+# ---- Model routing ----
+
+def test_routing_simple_to_haiku_complex_to_full_same_conversation(claude, monkeypatch):
+    from jarvis import router
+    monkeypatch.setattr(router, "ROUTING", True)
+    main.handle("Hi JARVIS, my lucky number is 47.")                 # simple -> Haiku
+    assert any("haiku" in m for m in main.brain.models_used)
+    main.handle("What time is it?")                                   # simple + a tool
+    assert any("haiku" in m for m in main.brain.models_used)
+    main.handle("Explain step by step how you'd work out my lucky number squared, "
+                "then give the answer.")                              # complex -> full
+    assert main.brain.models_used and not any("haiku" in m for m in main.brain.models_used)
+    answer = last_reply().replace(",", "")                            # remembered 47
+    assert "2209" in answer or "two thousand two hundred and nine" in answer
+
+
+def test_routing_off_always_full_model(claude, monkeypatch):
+    from jarvis import router
+    monkeypatch.setattr(router, "ROUTING", False)
+    main.handle("Hello there.")
+    assert main.brain.models_used and not any("haiku" in m for m in main.brain.models_used)
+
+
+# ---- Interrupting while he talks (your voice mixed over his) ----
+
+@pytest.mark.parametrize("phrase, should_stop", [
+    ("Jarvis, stop", True), ("Hold on", True), ("That's enough", True),
+    ("Interesting, thanks", False),
+])
+def test_barge_in_while_he_talks(jarvis, monkeypatch, phrase, should_stop):
+    import os
+    import numpy as np
+    from kokoro_onnx import Kokoro
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tts = Kokoro(os.path.join(here, "kokoro", "kokoro-v1.0.onnx"),
+                 os.path.join(here, "kokoro", "voices-v1.0.bin"))
+
+    def said_by(who, text):
+        audio, rate = tts.create(text, voice=who, lang="en-us")
+        return np.interp(np.arange(0, len(audio), rate / 16000), np.arange(len(audio)),
+                         audio) * 32767
+    his_line = ("Certainly, sir. The forecast for this afternoon is mostly cloudy with a "
+                "light breeze from the west, and it should stay dry until the evening.")
+    mixed = said_by("bm_george", his_line) * 0.6
+    you = said_by("am_adam", phrase)
+    start = int(2.5 * 16000)
+    mixed[start:start + len(you)] += you
+    voice.warm_up_listening()
+    monkeypatch.setattr(voice, "_open_mic", _fake_mic(np.clip(mixed, -32768, 32767)
+                                                      .astype(np.int16)))
+    voice._speaking_now[:] = [his_line]
+    voice.INTERRUPTED.clear()
+    listener = voice.InterruptListener().start()
+    deadline = time.time() + len(mixed) / 16000 + 3
+    while time.time() < deadline and not voice.INTERRUPTED.is_set():
+        time.sleep(0.1)
+    listener.stop()
+    assert voice.INTERRUPTED.is_set() == should_stop

@@ -15,8 +15,8 @@ import re
 import threading
 import time
 
-from jarvis import (agent, cloud, desktop, gemma, memory, profile, routines, settings,
-                    tools, voice)
+from jarvis import (agent, cloud, desktop, gemma, memory, profile, router, routines,
+                    settings, tools, voice)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -229,17 +229,18 @@ def run_action(name, args):
     return result
 
 
-def ask_jarvis(user_input, uncertain=False):
+def ask_jarvis(user_input, uncertain=False, full_model=False):
     """One request. uncertain = JARVIS wasn't addressed by name, so the brain also
-    judges whether it was meant for him. Returns a signal ("ignored", "go on") or
-    None. If JARVIS borrowed the real mouse, he gives it back at the end."""
+    judges whether it was meant for him. full_model = skip model routing (routines,
+    the interview). Returns a signal ("ignored", "go on") or None. If JARVIS
+    borrowed the real mouse, he gives it back at the end."""
     tools.LAST_USER_TEXT = user_input
     note = MAYBE_NOT_FOR_YOU if uncertain else ""
     desktop.start_request()
     try:
         if use_agent():
             try:
-                return ask_claude(user_input, note)
+                return ask_claude(user_input, note, full_model)
             except agent.AgentError as error:
                 print(f"\n(Claude agent unavailable: {error} Answering with Gemma.)")
                 log.warning("Claude agent unavailable, using Gemma: %s", error)
@@ -248,10 +249,33 @@ def ask_jarvis(user_input, uncertain=False):
         desktop.end_request()
 
 
-def ask_claude(user_input, note=""):
+def pick_model(user_input, full_model=False):
+    """Choose the model for this message (jarvis/router.py) and switch the Claude
+    session to it. Anything going wrong means the full model. Returns a label for
+    the log, e.g. "haiku (simple: 'open spotify')"."""
+    if full_model:
+        model, category, reason = router.FULL_MODEL, "complex", "routine or interview"
+    else:
+        model, category, reason = router.choose(user_input)
+    try:
+        brain.set_model(model)
+    except Exception as error:
+        log.warning("Couldn't switch to %s (%s); using the full model", model, error)
+        model, reason = router.FULL_MODEL, f"switch failed: {error}"
+        try:
+            brain.set_model(model)
+        except Exception:
+            pass
+    if model == router.FAST_MODEL:
+        print("(quick model)")
+    return f"{model} ({category}: {reason})"
+
+
+def ask_claude(user_input, note="", full_model=False):
     """The Claude agent answers and acts. Its actions and approval questions are
     run here, one at a time, so they never talk over each other."""
     reply = Reply()
+    model = pick_model(user_input, full_model)
     plan_ok = False                      # the user approved this request's whole plan
     exposure = Exposure()                # outside/private content read so far
     try:
@@ -288,6 +312,8 @@ def ask_claude(user_input, note=""):
                     exposure.saw(name)
     finally:
         signal = reply.close()
+        log.info("Model: %s -> answered by %s", model,
+                 ", ".join(brain.models_used) or "(no reply)")
     # Keep a copy so Gemma has the context if he has to take over
     conversation.extend([{"role": "user", "content": user_input},
                          {"role": "assistant", "content": reply.text}])
@@ -497,6 +523,12 @@ def _set_connection(value):
         brain.restart()           # reconnect the new way
 
 
+settings.register(
+    "model_routing",
+    "Send simple messages (chat, quick facts, basic PC commands) to the fast Claude "
+    "Haiku model and complex ones (coding, research, writing, multi-step tasks) to the "
+    "full model. OFF = the full model answers everything.",
+    "bool", lambda: router.ROUTING, lambda v: setattr(router, "ROUTING", v))
 settings.register(
     "claude_connection",
     "How JARVIS reaches Claude: api_key (the user's own API key, pay-per-use), "
@@ -720,7 +752,7 @@ def interview():
     global INTERVIEWING
     INTERVIEWING = True
     logfile.log.info("Interview started")
-    outcome = ask_jarvis(INTERVIEW_NOTE)
+    outcome = ask_jarvis(INTERVIEW_NOTE, full_model=True)
     while INTERVIEWING and outcome != "exit":
         answer = next_answer()
         if not answer:
@@ -730,7 +762,7 @@ def interview():
             say(message)
             break
         logfile.heard(answer, "interview")
-        outcome = hear_the_rest(ask_jarvis(answer))
+        outcome = hear_the_rest(ask_jarvis(answer, full_model=True))
     INTERVIEWING = False
     return "done" if outcome != "exit" else "exit"
 
@@ -755,7 +787,8 @@ def run_event(event):
         _, name, task = event
         print(f"\n(Routine: {name})")
         logfile.log.info("Running routine %s", name)
-        return ask_jarvis(ROUTINE_NOTE.format(name=name, task=task)) or "done"
+        return ask_jarvis(ROUTINE_NOTE.format(name=name, task=task),
+                          full_model=True) or "done"
     return "quiet"
 
 

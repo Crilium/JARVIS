@@ -278,6 +278,29 @@ class AgentBrain:
         self.mcp = None
         self.proc = None
         self.interrupting = False         # asked Claude to stop the current answer
+        self.model = None                 # model this session is set to (None = default)
+        self.models_used = []             # models that answered the last request
+
+    def set_model(self, model):
+        """Switch the model for the next message, inside the same session, so the
+        conversation, memory, tools and personality all stay the same.
+        model: a Claude Code alias ("haiku") or "default" for the usual model.
+        Only sends the switch when it's actually changing."""
+        if model == "default" and cloud.CODE_MODEL:
+            model = cloud.CODE_MODEL
+        if not self.running():
+            self.start()
+        if model == (self.model or "default"):
+            return
+        try:
+            self.proc.stdin.write(json.dumps({"type": "control_request",
+                                              "request_id": f"model-{time.time()}",
+                                              "request": {"subtype": "set_model",
+                                                          "model": model}}) + "\n")
+            self.proc.stdin.flush()
+            self.model = model
+        except OSError as error:
+            raise AgentError(f"Couldn't switch model: {error}")
 
     def interrupt(self):
         """The user cut in: stop the current answer and any actions in progress.
@@ -338,6 +361,7 @@ class AgentBrain:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as error:
             raise AgentError(f"I couldn't start Claude Code: {error}")
+        self.model = cloud.CODE_MODEL     # a new session starts on the usual model
         proc = self.proc
         threading.Thread(target=self._read, args=(proc,), daemon=True).start()
         threading.Thread(target=self._read_errors, args=(proc,), daemon=True).start()
@@ -375,6 +399,7 @@ class AgentBrain:
         text on reply_queue. Raises AgentError if Claude can't answer."""
         if not self.running():
             self.start()
+        self.models_used = []
         message = {"type": "user", "message": {"role": "user", "content": text}}
         try:
             self.proc.stdin.write(json.dumps(message) + "\n")
@@ -400,9 +425,18 @@ class AgentBrain:
             else:
                 event = item[1]
                 etype = event.get("type")
-                if etype == "stream_event":
+                if etype == "control_response" and \
+                        event.get("response", {}).get("subtype") == "error":
+                    log.warning("Claude Code refused a request: %s",
+                                str(event.get("response"))[:300])
+                    self.model = "?"               # unknown now: the next switch is resent
+                elif etype == "stream_event":
                     inner = event.get("event", {})
                     delta = inner.get("delta", {})
+                    if inner.get("type") == "message_start":
+                        model = inner.get("message", {}).get("model")
+                        if model and model not in self.models_used:
+                            self.models_used.append(model)   # which model answered
                     if inner.get("type") == "content_block_delta" and \
                             delta.get("type") == "text_delta":
                         yield ("text", delta.get("text", ""))

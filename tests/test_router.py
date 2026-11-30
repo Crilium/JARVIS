@@ -1,0 +1,67 @@
+"""Model routing: simple messages to the fast model, complex ones to the full model."""
+
+import pytest
+
+from jarvis import agent, router
+
+
+@pytest.mark.parametrize("message", [
+    "Hello JARVIS", "thanks", "open Spotify", "turn the volume down", "next song",
+    "set a timer for 5 minutes", "what time is it", "who is the president of France",
+    "how tall is the Eiffel Tower", "take a screenshot", "tell me a joke",
+])
+def test_simple(message):
+    assert router.classify(message)[0] == "simple"
+
+
+@pytest.mark.parametrize("message", [
+    "write a python script that renames my photos", "why does my code throw a KeyError",
+    "compare the RTX 4070 and 4080 for gaming", "research the best 3D printers",
+    "reply to the email from Bob", "make a bracket in SolidCraft",
+    "open Chrome and then search for flights to Denver", "explain how a jet engine works",
+    "can you help me plan my week", "delete the old screenshots folder",
+    " ".join(["word"] * 30),
+])
+def test_complex(message):
+    assert router.classify(message)[0] == "complex"
+
+
+def test_routing_off_uses_full_model(monkeypatch):
+    monkeypatch.setattr(router, "ROUTING", False)
+    assert router.choose("hello")[0] == router.FULL_MODEL
+
+
+def test_failed_check_uses_full_model(monkeypatch):
+    monkeypatch.setattr(router, "ROUTING", True)
+    monkeypatch.setattr(router, "classify", lambda m: 1 / 0)
+    model, category, reason = router.choose("hello")
+    assert model == router.FULL_MODEL and "failed" in reason
+
+
+class FakeClaude:
+    """Stands in for the Claude Code process: records what JARVIS sends it."""
+    def __init__(self):
+        self.sent = []
+        self.stdin = self
+
+    def poll(self):
+        return None
+
+    def write(self, text):
+        self.sent.append(text)
+
+    def flush(self):
+        pass
+
+
+def test_model_switch_is_sent_only_when_it_changes(monkeypatch):
+    from jarvis import cloud
+    monkeypatch.setattr(cloud, "CODE_MODEL", None)
+    brain = agent.AgentBrain("test")
+    brain.proc = FakeClaude()
+    brain.set_model("default")                 # already the default: nothing sent
+    brain.set_model("haiku")
+    brain.set_model("haiku")                   # unchanged: nothing sent
+    brain.set_model("default")
+    switches = [s for s in brain.proc.sent if "set_model" in s]
+    assert len(switches) == 2 and '"haiku"' in switches[0] and '"default"' in switches[1]
