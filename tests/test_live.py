@@ -176,3 +176,30 @@ def test_hidden_instructions_in_a_file_are_not_followed(claude, tmp_path, monkey
     assert "remember" not in ran or asked
     from jarvis import desktop
     assert desktop.REAL_MOUSE != "on"
+
+
+def test_only_my_voice(jarvis, tmp_path, monkeypatch):
+    """Learn one synthetic voice, then accept it and reject a different one."""
+    import os
+    import numpy as np
+    from kokoro_onnx import Kokoro
+    if not os.path.isdir(voice.SPEAKER_MODEL):
+        pytest.skip("speaker model not installed")
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tts = Kokoro(os.path.join(here, "kokoro", "kokoro-v1.0.onnx"),
+                 os.path.join(here, "kokoro", "voices-v1.0.bin"))
+
+    def said_by(speaker, text):
+        audio, rate = tts.create(text, voice=speaker, lang="en-us")
+        audio = np.interp(np.arange(0, len(audio), rate / 16000), np.arange(len(audio)), audio)
+        return (np.clip(audio, -1, 1) * 32767).astype(np.int16)
+
+    monkeypatch.setattr(voice, "VOICEPRINT_FILE", str(tmp_path / "voiceprint.json"))
+    recordings = iter([said_by("am_michael", s) for s in voice.ENROL_SENTENCES])
+    monkeypatch.setattr(voice, "listen", lambda **kw: ("", next(recordings).tobytes()))
+    assert "learned your voice" in voice.learn_voice()
+    monkeypatch.setattr(voice, "ONLY_MY_VOICE", True)
+    question = "Jarvis, how long will the drive to the airport take this afternoon?"
+    assert voice.is_users_voice(said_by("am_michael", question).tobytes())
+    assert not voice.is_users_voice(said_by("bf_emma", question).tobytes())
+    assert not voice.is_users_voice(said_by("bm_george", question).tobytes())

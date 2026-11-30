@@ -752,9 +752,104 @@ def _clean_command(text):
     return text.strip().strip(".,!?;: ").strip()
 
 
-def listen(timeout=LISTEN_TIMEOUT, show=True):
+# ==========================================
+# RECOGNISING THE USER'S VOICE (optional)
+# ==========================================
+# With ONLY_MY_VOICE on, JARVIS ignores speech that doesn't match the user's
+# voiceprint (the TV, guests...). "Learn my voice" records a few sentences to make
+# the voiceprint. Uses the Vosk speaker model (vosk-model-spk-0.4, 13 MB, from
+# https://alphacephei.com/vosk/models) unpacked into the speaker folder.
+
+SPEAKER_MODEL = os.path.join(_HERE, "speaker", "vosk-model-spk-0.4")
+VOICEPRINT_FILE = profile.data_file("voiceprint.json")
+ONLY_MY_VOICE = False      # setting only_my_voice
+VOICE_MATCH = 0.55         # setting voice_match: 0..1, higher = stricter
+MIN_VOICE_FRAMES = 80      # under ~0.8s of speech is too short to judge: accepted
+ENROL_SENTENCES = [
+    "Jarvis, what's the weather like today, and do I need a coat?",
+    "Open Spotify and play something relaxing while I work.",
+    "Remind me to call my mum at six o'clock this evening.",
+    "How long will it take to drive to the shops right now?",
+]
+_speaker_model = None
+
+
+def _voiceprint(pcm):
+    """(voice vector, frames of speech) for some recorded audio."""
+    global _speaker_model
+    from vosk import KaldiRecognizer, SpkModel
+    import numpy as np
+    if _speaker_model is None:
+        _speaker_model = SpkModel(SPEAKER_MODEL)
+    recognizer = KaldiRecognizer(_get_model(), SAMPLE_RATE)
+    recognizer.SetSpkModel(_speaker_model)
+    recognizer.AcceptWaveform(pcm)
+    result = json.loads(recognizer.FinalResult())
+    if "spk" not in result:
+        return None, 0
+    return np.array(result["spk"]), result.get("spk_frames", 0)
+
+
+def _saved_voiceprint():
+    import numpy as np
+    try:
+        with open(VOICEPRINT_FILE, encoding="utf-8") as f:
+            return np.array(json.load(f)["vector"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def has_voiceprint():
+    return _saved_voiceprint() is not None
+
+
+def is_users_voice(pcm):
+    """False only when ONLY_MY_VOICE is on and the voice clearly isn't the user's."""
+    if not ONLY_MY_VOICE or not os.path.isdir(SPEAKER_MODEL):
+        return True
+    mine = _saved_voiceprint()
+    if mine is None:
+        return True
+    try:
+        vector, frames = _voiceprint(pcm)
+    except Exception as error:
+        log.warning("Voice check failed: %s", error)
+        return True
+    if vector is None or frames < MIN_VOICE_FRAMES:
+        return True
+    import numpy as np
+    score = float(vector @ mine / np.linalg.norm(vector) / np.linalg.norm(mine))
+    log.info("Voice match %.2f (needs %.2f)", score, VOICE_MATCH)
+    return score >= VOICE_MATCH
+
+
+def learn_voice(say=print):
+    """Record the user reading a few sentences and save their voiceprint."""
+    import numpy as np
+    if not os.path.isdir(SPEAKER_MODEL):
+        return "The speaker model isn't installed (see the speaker folder in voice.py)."
+    vectors = []
+    for number, sentence in enumerate(ENROL_SENTENCES, 1):
+        print(f'\n  {number}/{len(ENROL_SENTENCES)}  Please read aloud:  "{sentence}"')
+        _, pcm = listen(timeout=15, show=False, raw=True)
+        vector, frames = _voiceprint(pcm) if pcm else (None, 0)
+        if vector is None or frames < MIN_VOICE_FRAMES:
+            print("     (Didn't catch enough of that - moving on.)")
+            continue
+        vectors.append(vector)
+        print("     Got it.")
+    if len(vectors) < 2:
+        return "I didn't hear enough to learn your voice. Let's try again later."
+    with open(VOICEPRINT_FILE, "w", encoding="utf-8") as f:
+        json.dump({"vector": np.mean(vectors, axis=0).tolist(), "samples": len(vectors)}, f)
+    log.info("Learned the user's voice from %d sentences", len(vectors))
+    return f"I've learned your voice from {len(vectors)} sentences."
+
+
+def listen(timeout=LISTEN_TIMEOUT, show=True, raw=False):
     """Record until you've finished talking (allowing pauses of up to
-    PAUSE_SECONDS). Returns the text heard ('' if nothing)."""
+    PAUSE_SECONDS). Returns the text heard ('' if nothing, or if it wasn't the
+    user's voice). raw=True returns (rough text, audio) without any checks."""
     from vosk import KaldiRecognizer
 
     recognizer = KaldiRecognizer(_get_model(), SAMPLE_RATE)
@@ -781,11 +876,17 @@ def listen(timeout=LISTEN_TIMEOUT, show=True):
                 done_at = None                 # still talking
             elif not heard:
                 if time.time() - started > timeout:
-                    return ""
+                    return ("", b"") if raw else ""
                 recorded = recorded[-2:]
             if heard and done_at and time.time() >= done_at:
+                pcm = b"".join(recorded)
+                if raw:
+                    return " ".join(heard), pcm
+                if not is_users_voice(pcm):
+                    print("(That didn't sound like you - ignoring it.)")
+                    return ""
                 # Whisper works out what you actually said, from the whole recording
-                return _clean_command(_transcribe(b"".join(recorded), " ".join(heard)))
+                return _clean_command(_transcribe(pcm, " ".join(heard)))
 
 
 # ==========================================
@@ -892,7 +993,13 @@ def wait_for_wake_word(typed=None):
 
             if heard and done_at and time.time() >= done_at:
                 said = " ".join(heard)
+                pcm = b"".join(recorded)
+                if not is_users_voice(pcm):
+                    print("(Someone said my name, but it didn't sound like you - ignoring it.)")
+                    recorded, heard, done_at, woke = [], [], None, False
+                    name_spotter.Reset()
+                    continue
                 # Whisper transcribes the whole thing accurately
-                transcript = _transcribe(b"".join(recorded), said)
+                transcript = _transcribe(pcm, said)
                 command, direct = _split_wake(transcript, said)
                 return ("voice" if direct else "mentioned", command)

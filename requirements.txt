@@ -3,7 +3,9 @@
 #           .venv\Scripts\python -m pip install -r requirements.txt
 # Engines downloaded separately (not in git): kokoro/kokoro-v1.0.onnx,
 # kokoro/voices-v1.0.bin, the Vosk and Whisper models (fetched on first use),
-# and, for the Gemma brain, Ollama with the gemma4:12b model.
+# the optional speaker model (speaker/vosk-model-spk-0.4, from
+# https://alphacephei.com/vosk/models) for 'only my voice', and, for the Gemma
+# brain, Ollama with the gemma4:12b model.
 
 # Listening
 sounddevice==0.5.6

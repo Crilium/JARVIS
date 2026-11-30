@@ -24,3 +24,6 @@ logs/
 # Python environment (recreate with requirements.txt)
 .venv/
 .pytest_cache/
+
+# Speaker-recognition model (download: see jarvis/voice.py)
+speaker/

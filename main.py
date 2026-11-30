@@ -122,7 +122,7 @@ def startup():
     print("=" * 50)
     print('Say "JARVIS" to wake him, e.g. "JARVIS, what time is it?"')
     print("You can also type a message and press ENTER at any time.")
-    print("Commands: 'exit', 'clear', 'voice on', 'voice off', 'mics'")
+    print("Commands: 'exit', 'clear', 'voice on', 'voice off', 'mics', 'learn my voice'")
     print('PC control: "open Spotify", "volume to 30", "next song", "set a timer',
           'for 5 minutes", "take a screenshot", "system status", "lock the PC"...')
     print()
@@ -563,6 +563,17 @@ settings.register(
     "choice", lambda: desktop.REAL_MOUSE, lambda v: setattr(desktop, "REAL_MOUSE", v),
     choices=["off", "ask", "on"])
 settings.register(
+    "only_my_voice",
+    "Only respond to the user's own voice, ignoring other people and the TV. Needs "
+    "their voiceprint: if they haven't trained it, tell them to say 'learn my voice'.",
+    "bool", lambda: voice.ONLY_MY_VOICE, lambda v: setattr(voice, "ONLY_MY_VOICE", v))
+settings.register(
+    "voice_match",
+    "How strictly 'only my voice' matches (0.3 relaxed to 0.8 strict; default 0.55). "
+    "Lower it if JARVIS ignores the user; raise it if he answers other people.",
+    "number", lambda: voice.VOICE_MATCH, lambda v: setattr(voice, "VOICE_MATCH", v),
+    low=0.3, high=0.8)
+settings.register(
     "barge_in",
     "Let the user interrupt JARVIS while he's talking by saying 'JARVIS', 'stop', "
     "'wait', 'hold on' or 'that's enough'. OFF = he always finishes what he's saying.",
@@ -613,6 +624,16 @@ def handle(user_input, uncertain=False):
             state = "enabled" if SPEAK_REPLIES else "disabled"
             print(f"\nJARVIS: Voice output {state}.\n")
             say(f"Voice output {state}.")
+            return "done"
+        if command in ("learn my voice", "train my voice", "learn my voice again"):
+            say("Of course. Please read each sentence on the screen aloud.")
+            result = voice.learn_voice()
+            if voice.has_voiceprint():
+                voice.ONLY_MY_VOICE = True
+                settings.save()
+                result += " From now on I'll only respond to you."
+            print(f"\nJARVIS: {result}\n")
+            say(result)
             return "done"
         if command in ("mics", "change mic", "change microphone"):
             def read_typed(prompt):
