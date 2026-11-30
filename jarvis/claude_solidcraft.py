@@ -78,9 +78,9 @@ def _ensure_solidcraft():
 
 def ask_claude_solidcraft(request):
     """Have Claude build or edit something in the running SolidCraft."""
-    if cloud.PRIVATE_MODE:
-        return ("Error: private mode is on, so Claude can't be used. Use solidcraft_make for "
-                "simple shapes instead, or turn private mode off.")
+    if not cloud.available():
+        return (f"Error: Claude can't be used ({cloud.why_unavailable()}). Use "
+                "solidcraft_make for simple shapes instead.")
     claude = cloud.find_claude_code()
     if not claude:
         return "Error: Claude Code isn't installed, so I can't reach Claude."
@@ -104,7 +104,7 @@ def ask_claude_solidcraft(request):
     ]
     if cloud.CODE_MODEL:
         command += ["--model", cloud.CODE_MODEL]
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    env = cloud.claude_env()   # the user's API key, or their signed-in subscription
 
     from . import tools
     tools.NOTIFY("[warm] Right away, sir. I'm having that built in SolidCraft now.")

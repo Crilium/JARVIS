@@ -243,7 +243,7 @@ class AgentBrain:
         self.proc = None
 
     def available(self):
-        return not cloud.PRIVATE_MODE and cloud.find_claude_code() is not None
+        return cloud.available()
 
     def running(self):
         return self.proc is not None and self.proc.poll() is None
@@ -278,8 +278,7 @@ class AgentBrain:
         ]
         if cloud.CODE_MODEL:
             command += ["--model", cloud.CODE_MODEL]
-        # Without an API key Claude Code uses your subscription, not pay-per-use
-        env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+        env = cloud.claude_env()   # the user's API key, or their signed-in subscription
         try:
             self.proc = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -345,9 +344,7 @@ class AgentBrain:
                 if item[1] is self.proc:
                     self.proc = None
                     detail = getattr(self, "last_error", "")
-                    if "login" in detail.lower() or "auth" in detail.lower():
-                        raise AgentError("Claude Code isn't signed in. Open it once and log in.")
-                    raise AgentError("Claude stopped unexpectedly.")
+                    raise AgentError(cloud.login_problem(detail) or "Claude stopped unexpectedly.")
             else:
                 event = item[1]
                 etype = event.get("type")
@@ -362,9 +359,12 @@ class AgentBrain:
                         yield ("step", inner["content_block"].get("name", ""))
                 elif etype == "rate_limit_event" and \
                         event.get("rate_limit_info", {}).get("status") == "rejected":
-                    raise AgentError("I've reached your Claude plan's usage limit for now.")
+                    raise AgentError("I've reached the Claude usage limit for now.")
                 elif etype == "result":
                     if event.get("is_error"):
-                        raise AgentError(f"Claude reported a problem: "
-                                         f"{str(event.get('result', ''))[:120]}")
+                        result = str(event.get("result", ""))
+                        if cloud.login_problem(result):
+                            self.stop(keep_mcp=True)     # retry fresh once it's fixed
+                        raise AgentError(cloud.login_problem(result) or
+                                         f"Claude reported a problem: {result[:120]}")
                     return

@@ -1,20 +1,23 @@
 """
-JARVIS's connection to Claude, for things outside the agent brain:
-- finding Claude Code (agent.py uses it),
-- "cloud eyes": Claude reading screenshots for hard screen questions,
-- private mode (nothing goes to Claude at all).
+How JARVIS connects to Claude. Used by the agent brain (agent.py), "cloud eyes"
+(Claude reading screenshots) and SolidCraft designs.
 
-Two ways to reach Claude:
+CONNECTION (setting claude_connection, chosen on first run):
 
-  CLAUDE CODE  Uses your Claude subscription (no extra cost, counts toward your
-               plan's usage limits). Needs Claude Code installed and signed in.
+  "api_key"       The user's own Claude API key, pay-per-use on their Anthropic
+                  account (https://console.anthropic.com - set a monthly spend
+                  limit there). The key is stored in Windows Credential Manager,
+                  never in a file. Set or change it with:  python extras/set_api_key.py
 
-  API          Pay-per-use. Needs an API key:
-                 1. Create a key at https://console.anthropic.com and SET A
-                    MONTHLY SPEND LIMIT there.
-                 2. In a terminal:  setx ANTHROPIC_API_KEY "your-key-here"
-                 3. Close and reopen VS Code.
-               Never paste the key into this file or share it.
+  "subscription"  The user's Claude subscription, through Claude Code installed and
+                  signed in on this PC. For personal use: Anthropic doesn't allow apps
+                  to offer Claude.ai login to their users unless Anthropic approves it,
+                  so ask them before releasing JARVIS with this option.
+
+  "none"          Claude is never used; Gemma (on this PC) does all the thinking.
+
+Either Claude option runs Claude Code, so it must be installed. Private mode
+(PRIVATE_MODE) also stops everything going to Claude, temporarily.
 """
 
 import json
@@ -24,32 +27,47 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-# ==========================================
-# CLOUD SETTINGS
-# ==========================================
+CONNECTION = "subscription"
+CODE_MODEL = None              # None = the default Claude model
+PRIVATE_MODE = False           # when True, nothing at all is sent to Claude
 
-# "auto" = API if a key is set, otherwise Claude Code (subscription)
-# "api"  = API only            "code" = Claude Code / subscription only
-CLOUD_BACKEND = "code"
+KEYRING_SERVICE = "JARVIS"
+KEYRING_USER = "anthropic-api-key"
 
-CLOUD_MODEL = "claude-opus-5-5"     # model for the API
-CODE_MODEL = None                   # model for Claude Code; None = your plan's default
 
 class CloudError(Exception):
     """A friendly, speakable error message."""
 
 
-_client = None
+# ==========================================
+# THE USER'S API KEY (Windows Credential Manager)
+# ==========================================
 
-
-def api_available():
-    """True if the SDK is installed and an API key is configured."""
+def get_api_key():
     try:
-        import anthropic  # noqa: F401
-    except ImportError:
-        return False
-    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+        import keyring
+        key = keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
+    except Exception:
+        key = None
+    return key or os.environ.get("ANTHROPIC_API_KEY")
 
+
+def save_api_key(key):
+    import keyring
+    keyring.set_password(KEYRING_SERVICE, KEYRING_USER, key.strip())
+
+
+def forget_api_key():
+    import keyring
+    try:
+        keyring.delete_password(KEYRING_SERVICE, KEYRING_USER)
+    except keyring.errors.PasswordDeleteError:
+        pass
+
+
+# ==========================================
+# CONNECTING
+# ==========================================
 
 def find_claude_code():
     """Path to the Claude Code program, or None if it isn't installed."""
@@ -65,21 +83,59 @@ def find_claude_code():
     return None
 
 
-def backend():
-    """Which backend will be used: 'api', 'code', or None."""
-    if CLOUD_BACKEND in ("auto", "api") and api_available():
-        return "api"
-    if CLOUD_BACKEND in ("auto", "code") and find_claude_code():
-        return "code"
-    return None
-
-
-# Privacy mode: when True nothing is sent to Claude at all (thinking or screen).
-PRIVATE_MODE = False
-
-
 def available():
-    return not PRIVATE_MODE and backend() is not None
+    """True if Claude can be used right now."""
+    if PRIVATE_MODE or CONNECTION == "none" or not find_claude_code():
+        return False
+    return CONNECTION != "api_key" or bool(get_api_key())
+
+
+def why_unavailable():
+    """A short reason Claude can't be used, for the startup screen."""
+    if PRIVATE_MODE:
+        return "private mode is on"
+    if CONNECTION == "none":
+        return "set to Gemma only"
+    if not find_claude_code():
+        return "Claude Code isn't installed"
+    if CONNECTION == "api_key" and not get_api_key():
+        return "no API key yet (run: python extras/set_api_key.py)"
+    return ""
+
+
+def describe():
+    return {"api_key": "your API key", "subscription": "your Claude subscription"}.get(
+        CONNECTION, "nothing")
+
+
+def claude_env():
+    """Environment for running Claude Code: the user's API key in api_key mode;
+    otherwise no key at all, so Claude Code uses the signed-in subscription."""
+    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    if CONNECTION == "api_key":
+        key = get_api_key()
+        if key:
+            env["ANTHROPIC_API_KEY"] = key
+        # Claude Code prefers a saved Claude.ai login over a key. Give it a config
+        # folder of its own with no login, so the key is the ONLY way in and usage
+        # is billed where the user expects.
+        from .profile import data_file
+        env["CLAUDE_CONFIG_DIR"] = data_file("claude-api-mode")
+    return env
+
+
+def login_problem(detail):
+    """A speakable message for a sign-in / key failure, or None."""
+    text = str(detail).lower()
+    if CONNECTION == "api_key" and any(w in text for w in ("api key", "x-api-key", "401",
+                                                           "authentication", "invalid")):
+        return ("Claude rejected the API key. Check it, or save a new one with the "
+                "set_api_key script in the extras folder.")
+    if "credit" in text or "billing" in text:
+        return "The Claude account is out of credit."
+    if any(w in text for w in ("login", "log in", "not logged", "auth")):
+        return "Claude Code isn't signed in. Open it once and log in."
+    return None
 
 
 # ==========================================
@@ -88,35 +144,28 @@ def available():
 
 def look(images_b64, prompt, system, media_type="image/jpeg"):
     """Have Claude look at screenshots. Returns its description. Raises CloudError."""
+    if not available():
+        raise CloudError(f"Claude isn't available: {why_unavailable()}.")
     content = [{"type": "image", "source": {"type": "base64", "media_type": media_type,
                                             "data": data}} for data in images_b64]
     content.append({"type": "text", "text": prompt})
-    which = backend()
-    if which == "code":
-        return _look_code(content, system)
-    if which == "api":
-        return _look_api(content, system)
-    raise CloudError("My cloud connection isn't configured.")
-
-
-def _look_code(content, system):
     message = {"type": "user", "message": {"role": "user", "content": content}}
     command = [
         find_claude_code(), "-p", "--input-format", "stream-json",
         "--output-format", "stream-json", "--verbose",
-        "--tools", "", "--strict-mcp-config", "--no-session-persistence",
-        "--effort", "low", "--system-prompt", system,
+        "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+        "--no-session-persistence", "--effort", "low", "--system-prompt", system,
     ]
     if CODE_MODEL:
         command += ["--model", CODE_MODEL]
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
     try:
         done = subprocess.run(
             command, input=json.dumps(message) + "\n", capture_output=True, text=True,
-            encoding="utf-8", errors="replace", env=env, cwd=tempfile.gettempdir(),
-            timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            encoding="utf-8", errors="replace", env=claude_env(),
+            cwd=tempfile.gettempdir(), timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise CloudError(f"Claude Code couldn't look at the screen: {error}")
+        raise CloudError(f"Claude couldn't look at the screen: {error}")
     for line in done.stdout.splitlines():
         try:
             event = json.loads(line)
@@ -124,33 +173,11 @@ def _look_code(content, system):
             continue
         if event.get("type") == "rate_limit_event" and \
                 event.get("rate_limit_info", {}).get("status") == "rejected":
-            raise CloudError("I've reached your Claude plan's usage limit for now.")
+            raise CloudError("I've reached the Claude usage limit for now.")
         if event.get("type") == "result":
             if event.get("is_error"):
-                raise CloudError(f"Claude Code reported a problem: {str(event.get('result'))[:120]}")
+                result = str(event.get("result"))
+                raise CloudError(login_problem(result) or f"Claude reported a problem: "
+                                                          f"{result[:120]}")
             return str(event.get("result", "")).strip()
-    raise CloudError("Claude Code didn't answer.")
-
-
-def _look_api(content, system):
-    import anthropic
-    try:
-        reply = _get_client().messages.create(
-            model=CLOUD_MODEL, max_tokens=2000, system=system,
-            output_config={"effort": "low"},
-            messages=[{"role": "user", "content": content}])
-    except anthropic.APIError as error:
-        raise CloudError(f"The cloud couldn't look at the screen: {error}")
-    return "".join(b.text for b in reply.content if b.type == "text").strip()
-
-
-# ==========================================
-# API (pay-per-use)
-# ==========================================
-
-def _get_client():
-    global _client
-    if _client is None:
-        import anthropic
-        _client = anthropic.Anthropic()
-    return _client
+    raise CloudError("Claude didn't answer.")

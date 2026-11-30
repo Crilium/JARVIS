@@ -106,11 +106,12 @@ def startup():
     print("Status: ONLINE" + (f" - working for {profile.NAME}" if profile.NAME else ""))
     print("Your data:", profile.DATA_DIR)
     if use_agent():
-        print("Brain: Claude agent (your subscription) - Gemma is the offline backup")
+        print(f"Brain: Claude agent (via {cloud.describe()}) - Gemma is the offline backup")
     elif cloud.PRIVATE_MODE:
         print("Brain: Gemma (local) - PRIVATE MODE, nothing goes to Claude")
     else:
-        print(f"Brain: Gemma (local, {gemma.MODEL})")
+        reason = cloud.why_unavailable() if BRAIN == "claude" else "chosen"
+        print(f"Brain: Gemma (local, {gemma.MODEL}) - Claude not used: {reason}")
     print("Voice:", "ON" if SPEAK_REPLIES else "OFF")
     try:
         print("Microphone:", voice.mic_name())
@@ -405,6 +406,19 @@ settings.register(
     "comma-separated. Add to the current list when the user says he keeps mishearing "
     "a name.",
     "text", lambda: profile.SPEECH_HINTS, lambda v: setattr(profile, "SPEECH_HINTS", v))
+def _set_connection(value):
+    cloud.CONNECTION = value
+    if brain.running():
+        brain.restart()           # reconnect the new way
+
+
+settings.register(
+    "claude_connection",
+    "How JARVIS reaches Claude: api_key (the user's own API key, pay-per-use), "
+    "subscription (their Claude subscription through Claude Code), or none (never use "
+    "Claude; Gemma only). Changing it starts a fresh conversation.",
+    "choice", lambda: cloud.CONNECTION, _set_connection,
+    choices=["api_key", "subscription", "none"])
 settings.register(
     "brain",
     "Which brain thinks for JARVIS: claude (a Claude agent, smartest, needs internet) "
@@ -531,6 +545,32 @@ def hear_the_rest(outcome):
     return outcome
 
 
+def choose_brain():
+    """Ask how JARVIS should think: Claude (API key or subscription) or Gemma only."""
+    global BRAIN
+    print("\nHow should JARVIS think?")
+    print("  1. Claude, with your own Claude API key - smartest; pay-per-use on your "
+          "Anthropic account (console.anthropic.com)")
+    print("  2. Claude, with your Claude subscription - needs Claude Code installed and "
+          "signed in (personal use)")
+    print("  3. Gemma only - free, private and offline, runs on this PC (needs Ollama)")
+    choice = ""
+    while choice not in ("1", "2", "3"):
+        choice = input("Choose 1, 2 or 3: ").strip()
+    if choice == "1":
+        import getpass
+        key = getpass.getpass("Paste your Claude API key (hidden as you type; Enter to "
+                              "add it later): ").strip()
+        if key:
+            cloud.save_api_key(key)
+        else:
+            print("No problem: add it later with  python extras/set_api_key.py")
+    cloud.CONNECTION = {"1": "api_key", "2": "subscription", "3": "none"}[choice]
+    BRAIN = "gemma" if choice == "3" else "claude"
+    if choice != "3" and not cloud.find_claude_code():
+        print("Note: Claude Code isn't installed yet, so Gemma will answer until it is.")
+
+
 def first_run():
     """A new user: ask who they are (typed, before JARVIS starts listening)."""
     print("\nWelcome! Let's set JARVIS up for you.")
@@ -540,6 +580,7 @@ def first_run():
     profile.CALL_ME = "" if call.lower() == "nothing" else (call or "sir")
     profile.SPEECH_HINTS = input("Any app, game or people's names he should recognise? "
                                  "(comma-separated, Enter to skip): ").strip()
+    choose_brain()
     settings.save()
     print(f"Thanks, {profile.NAME}. You can change these any time by asking JARVIS.\n")
 
