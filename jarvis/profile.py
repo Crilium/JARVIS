@@ -52,9 +52,9 @@ def personalize(text):
         text = re.sub(r",\s*sir\b", "", text, flags=re.I)      # "Yes, sir?" -> "Yes?"
         text = re.sub(r"\bsir,\s*", "", text, flags=re.I)      # "Sir, your..." -> "your..."
         text = re.sub(r"\s*\bsir\b", "", text, flags=re.I)
-        # Capitalize the first word again (after any leading [mood] tag)
-        return re.sub(r"^(\s*(?:\[[^\]]*\]\s*)*)([a-z])",
-                      lambda m: m.group(1) + m.group(2).upper(), text)
+        # Capitalize sentence starts again (after any [mood] tag)
+        return re.sub(r"(^|[.!?]\s+)(\s*(?:\[[^\]]*\]\s*)*)([a-z])",
+                      lambda m: m.group(1) + m.group(2) + m.group(3).upper(), text)
 
     def swap(match):
         word = CALL_ME.strip()

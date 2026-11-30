@@ -1,0 +1,136 @@
+"""
+Live tests: the real brains, voice and speech recognition. Run with --live.
+They use a throwaway data folder and memory, and keep voice output off.
+"""
+
+import contextlib
+import threading
+import time
+import wave
+
+import pytest
+import requests
+
+import main
+from jarvis import cloud, gemma, voice
+
+pytestmark = pytest.mark.live
+
+
+@pytest.fixture(scope="module")
+def jarvis():
+    main.SPEAK_REPLIES = False
+    yield main
+    main.brain.stop()
+    voice.shutdown()
+
+
+def last_reply():
+    return main.conversation[-1]["content"].lower()
+
+
+# ---- Claude ----
+
+@pytest.fixture
+def claude(jarvis, fresh_memory, monkeypatch):
+    if not cloud.available():
+        pytest.skip(f"Claude not available: {cloud.why_unavailable()}")
+    monkeypatch.setattr(main, "BRAIN", "claude")
+    main.reset_memory()
+    if not main.brain.running():
+        main.brain.start()
+    return jarvis
+
+
+def test_claude_answers(claude):
+    assert main.handle("What's 7 times 8? Answer in one short sentence.") == "done"
+    assert "56" in last_reply() or "fifty-six" in last_reply()
+
+
+def test_claude_uses_jarvis_tools(claude):
+    main.handle("What time is it right now?")
+    assert any(word in last_reply() for word in ("am", "pm", "morning", "afternoon",
+                                                 "evening", "night", ":"))
+
+
+def test_claude_stays_quiet_when_not_addressed(claude):
+    assert main.handle("Honey, did you remember to feed the dog?", uncertain=True) == "ignored"
+
+
+def test_claude_asks_for_the_rest_when_cut_off(claude):
+    assert main.handle("Can you remind me to") == "go on"
+
+
+def test_claude_remembers_across_sessions(claude, fresh_memory):
+    main.handle("My favourite colour is teal, please remember that.")
+    assert "teal" in fresh_memory.recall("favourite colour").lower()
+    main.brain.restart()                 # a brand-new conversation
+    main.handle("What's my favourite colour?")
+    assert "teal" in last_reply()
+
+
+# ---- Gemma ----
+
+def test_gemma_answers(jarvis, fresh_memory, monkeypatch):
+    try:
+        requests.get("http://localhost:11434/api/tags", timeout=3)
+    except requests.exceptions.RequestException:
+        pytest.skip("Ollama isn't running")
+    monkeypatch.setattr(main, "BRAIN", "gemma")
+    main.reset_memory()
+    main.handle("What's 7 times 8? Answer in one short sentence.")
+    assert "56" in last_reply() or "fifty-six" in last_reply()
+
+
+# ---- Voice and speech recognition ----
+
+def _speech(text):
+    """Text spoken by JARVIS's own voice, as 16 kHz microphone audio."""
+    import numpy as np
+    with wave.open(voice._synthesize(text)) as w:
+        rate = w.getframerate()
+        data = np.frombuffer(w.readframes(w.getnframes()), np.int16)
+    return np.interp(np.arange(0, len(data), rate / 16000), np.arange(len(data)),
+                     data).astype(np.int16)
+
+
+def _fake_mic(audio_data):
+    import numpy as np
+
+    @contextlib.contextmanager
+    def opener(audio):
+        stop = threading.Event()
+        data = np.concatenate([np.zeros(8000, np.int16), audio_data,
+                               np.zeros(16000 * 6, np.int16)])
+
+        def feed():
+            for i in range(0, len(data), 4000):       # real time, quarter seconds
+                if stop.is_set():
+                    return
+                audio.put(data[i:i + 4000].tobytes())
+                time.sleep(0.25)
+        threading.Thread(target=feed, daemon=True).start()
+        try:
+            yield
+        finally:
+            stop.set()
+    return opener
+
+
+def test_hearing_with_a_pause_mid_sentence(jarvis, monkeypatch):
+    import numpy as np
+    voice.warm_up_listening()
+    audio = np.concatenate([_speech("What's the weather like today"),
+                            np.zeros(int(16000 * 0.9), np.int16),
+                            _speech("and should I bring an umbrella")])
+    monkeypatch.setattr(voice, "PAUSE_SECONDS", 1.0)
+    monkeypatch.setattr(voice, "_open_mic", _fake_mic(audio))
+    heard = voice.listen(show=False).lower()
+    assert "weather" in heard and "umbrella" in heard
+
+
+def test_wake_word(jarvis, monkeypatch):
+    voice.warm_up_listening()
+    monkeypatch.setattr(voice, "_open_mic", _fake_mic(_speech("Jarvis, what time is it")))
+    source, command = voice.wait_for_wake_word()
+    assert source == "voice" and "time" in command.lower()

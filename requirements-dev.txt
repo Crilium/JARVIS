@@ -1,0 +1,4 @@
+# Extra tools for developing JARVIS (not needed to run him)
+-r requirements.txt
+pytest==9.1.0
+pyflakes==3.4.0
