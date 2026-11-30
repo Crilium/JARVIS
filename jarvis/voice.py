@@ -966,14 +966,15 @@ def _split_wake(transcript, said):
     return (_clean_command(transcript) if rest else ""), direct
 
 
-def wait_for_wake_word(typed=None):
+def wait_for_wake_word(typed=None, events=None):
     """
     Listen constantly until someone says "JARVIS".
 
     Returns ("voice", command) when JARVIS was addressed ("Jarvis, what time is
     it?"); command may be "" if you just said "JARVIS". Returns ("mentioned",
-    sentence) when he was only mentioned ("I told Jarvis to..."), or ("typed",
-    text) if something was typed into the `typed` queue meanwhile.
+    sentence) when he was only mentioned ("I told Jarvis to..."), ("typed",
+    text) if something was typed into the `typed` queue meanwhile, or ("event",
+    item) when a routine or reminder arrives in the `events` queue.
     """
     from vosk import KaldiRecognizer
 
@@ -996,6 +997,8 @@ def wait_for_wake_word(typed=None):
         while True:
             if typed is not None and not typed.empty():
                 return ("typed", typed.get())
+            if events is not None and not events.empty() and not heard:
+                return ("event", events.get())
             try:
                 chunk = audio.get(timeout=0.5)
             except queue.Empty:

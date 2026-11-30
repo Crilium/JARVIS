@@ -15,7 +15,8 @@ import re
 import threading
 import time
 
-from jarvis import agent, cloud, desktop, gemma, memory, profile, settings, tools, voice
+from jarvis import (agent, cloud, desktop, gemma, memory, profile, routines, settings,
+                    tools, voice)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -134,7 +135,8 @@ def startup():
 
 # Silent signals a brain can send instead of a reply (see personality.py)
 SIGNALS = {"[not for me]": "ignored",   # that wasn't meant for JARVIS: stay quiet
-           "[go on]": "go on"}         # you were cut off mid-sentence: keep listening
+           "[go on]": "go on",         # you were cut off mid-sentence: keep listening
+           "[nothing to report]": "quiet"}   # a routine found nothing worth saying
 # Added to what JARVIS heard when he wasn't addressed by name
 MAYBE_NOT_FOR_YOU = (
     "(Heard without being addressed by name, so it may not be meant for you: the user "
@@ -209,6 +211,8 @@ class Reply:
             return "interrupted"
         if self.signal == "ignored":
             print("(That didn't sound like it was for me - staying quiet.)\n")
+        elif self.signal == "quiet":
+            print("(Nothing worth mentioning.)\n")
         elif self.signal == "go on":
             print("(Sounds like you weren't finished - listening for the rest.)")
         moods = [m.lower() for m in re.findall(r"\[\s*(\w+)\s*\]", self.text)
@@ -417,6 +421,8 @@ def say(text):
 
 # Anything typed + ENTER lands here (filled by keyboard_reader)
 typed = queue.Queue()
+# Routines and reminders that are due (filled by routines.py's scheduler)
+events = queue.Queue()
 
 
 def confirm(question):
@@ -574,6 +580,16 @@ settings.register(
     "number", lambda: voice.VOICE_MATCH, lambda v: setattr(voice, "VOICE_MATCH", v),
     low=0.3, high=0.8)
 settings.register(
+    "proactive",
+    "Let JARVIS speak up on his own: scheduled routines like the morning briefing and "
+    "email checks, and meeting reminders. OFF = he only speaks when spoken to.",
+    "bool", lambda: routines.PROACTIVE, lambda v: setattr(routines, "PROACTIVE", v))
+settings.register(
+    "meeting_reminder_minutes",
+    "How many minutes before a calendar event JARVIS reminds the user (0 = no reminders).",
+    "number", lambda: routines.REMINDER_MINUTES,
+    lambda v: setattr(routines, "REMINDER_MINUTES", int(v)), low=0, high=60)
+settings.register(
     "barge_in",
     "Let the user interrupt JARVIS while he's talking by saying 'JARVIS', 'stop', "
     "'wait', 'hold on' or 'that's enough'. OFF = he always finishes what he's saying.",
@@ -594,6 +610,8 @@ tools.FUNCTIONS["list_settings"] = settings.list_settings
 tools.TOOLS.extend(settings.tool_definitions())
 tools.FUNCTIONS.update(memory.FUNCTIONS)      # remember, recall, forget, link_memories...
 tools.TOOLS.extend(memory.TOOLS)
+tools.FUNCTIONS.update(routines.FUNCTIONS)    # list_routines, set_routine, remove_routine
+tools.TOOLS.extend(routines.TOOLS)
 
 
 # ==========================================
@@ -625,6 +643,9 @@ def handle(user_input, uncertain=False):
             print(f"\nJARVIS: Voice output {state}.\n")
             say(f"Voice output {state}.")
             return "done"
+        if command in ("interview me", "get to know me", "ask me about myself",
+                       "interview me again", "let's do the interview"):
+            return interview()
         if command in ("learn my voice", "train my voice", "learn my voice again"):
             say("Of course. Please read each sentence on the screen aloud.")
             result = voice.learn_voice()
@@ -644,6 +665,98 @@ def handle(user_input, uncertain=False):
             return "done"
 
     return ask_jarvis(user_input, uncertain) or "done"
+
+
+# ==========================================
+# GETTING TO KNOW THE USER ("interview me")
+# ==========================================
+
+INTERVIEWING = False
+INTERVIEW_NOTE = (
+    "(The user wants you to get to know them. Interview them like a friendly, curious "
+    "butler: ONE short question at a time, building on their answers like a real "
+    "conversation rather than a form. Cover what they do (work or studies), their "
+    "current projects, hobbies and interests, the important people in their life, "
+    "where they live (the town, for weather and travel), their daily routine (and "
+    "what time they'd like their morning briefing; change the routine if they say), "
+    "and how they like you to behave. Skip anything already in your working memory. "
+    "Save each useful fact with remember as you go, with good tags, importance and "
+    "links. After about twelve questions, or as soon as they want to stop, sum up in "
+    "a sentence or two what you've learned and call finish_interview.)")
+
+
+def finish_interview(summary=""):
+    global INTERVIEWING
+    INTERVIEWING = False
+    logfile.log.info("Interview finished")
+    return "Interview finished."
+
+
+tools.FUNCTIONS["finish_interview"] = finish_interview
+tools.TOOLS.append({"type": "function", "function": {
+    "name": "finish_interview",
+    "description": "End the getting-to-know-you interview (after summing up what you "
+                   "learned, or when the user wants to stop).",
+    "parameters": {"type": "object", "properties": {
+        "summary": {"type": "string", "description": "What you learned, briefly"}},
+        "required": []}}})
+
+
+def next_answer(timeout=25):
+    """The user's next answer: typed, or spoken (no need to say 'JARVIS')."""
+    if not typed.empty():
+        return typed.get()
+    print("[Listening for your answer...]")
+    answer = voice.listen(timeout=timeout, show=False)
+    if answer:
+        print(f"You (spoken): {answer}")
+    elif not typed.empty():
+        answer = typed.get()
+    return answer
+
+
+def interview():
+    """A conversation where JARVIS asks about the user and remembers the answers."""
+    global INTERVIEWING
+    INTERVIEWING = True
+    logfile.log.info("Interview started")
+    outcome = ask_jarvis(INTERVIEW_NOTE)
+    while INTERVIEWING and outcome != "exit":
+        answer = next_answer()
+        if not answer:
+            message = ("No rush, sir. We can carry on another time; just say "
+                       "'interview me'.")
+            print(f"\nJARVIS: {profile.personalize(message)}\n")
+            say(message)
+            break
+        logfile.heard(answer, "interview")
+        outcome = hear_the_rest(ask_jarvis(answer))
+    INTERVIEWING = False
+    return "done" if outcome != "exit" else "exit"
+
+
+ROUTINE_NOTE = (
+    '(Scheduled routine "{name}". The user didn\'t just ask: you\'re speaking up on '
+    "your own, so open naturally, e.g. \"Good morning, sir\" or \"Sir, a quick "
+    "update\". Task: {task} If there's nothing worth telling them, reply with exactly "
+    "[nothing to report].)")
+
+
+def run_event(event):
+    """Something JARVIS does on his own: a routine or a reminder (routines.py)."""
+    kind = event[0]
+    if kind == "say":
+        message = profile.personalize(event[1])
+        print(f"\nJARVIS: {voice.strip_emotions(message)}\n")
+        say(message)
+        logfile.log.info("Reminder spoken")
+        return "done"
+    if kind == "routine":
+        _, name, task = event
+        print(f"\n(Routine: {name})")
+        logfile.log.info("Running routine %s", name)
+        return ask_jarvis(ROUTINE_NOTE.format(name=name, task=task)) or "done"
+    return "quiet"
 
 
 def hear_the_rest(outcome):
@@ -695,6 +808,12 @@ def first_run():
     choose_brain()
     settings.save()
     print(f"Thanks, {profile.NAME}. You can change these any time by asking JARVIS.\n")
+    global INTERVIEW_AT_START
+    INTERVIEW_AT_START = input("Would you like JARVIS to get to know you with a short "
+                               "interview once he's started? (y/n): ").strip().lower()[:1] == "y"
+
+
+INTERVIEW_AT_START = False   # set by first_run
 
 
 def keyboard_reader(typed):
@@ -741,29 +860,36 @@ def main():
     say("JARVIS online. How may I assist you, sir?")
 
     threading.Thread(target=keyboard_reader, args=(typed,), daemon=True).start()
+    routines.start(events)   # morning briefing, email checks, meeting reminders...
+    if INTERVIEW_AT_START:   # a new user asked to be interviewed during setup
+        interview()
 
     while True:
         try:
             print('[Waiting for "JARVIS"...]')
-            source, text = voice.wait_for_wake_word(typed)
-
-            uncertain = source == "mentioned"   # "I told Jarvis..." vs "Jarvis, ..."
-            if source == "typed":
-                print(f"You: {text}")
-            elif uncertain:
-                print(f"You (mentioned JARVIS): {text}")
+            source, text = voice.wait_for_wake_word(typed, events)
+            if source == "event":
+                outcome = run_event(text)       # JARVIS speaking up on his own
+                if outcome in ("quiet", "ignored"):
+                    continue                    # nothing said: no need to listen for a reply
             else:
-                if not text:
-                    # Just his name: acknowledge, then listen for the command
-                    print(profile.personalize("JARVIS: Yes, sir?"))
-                    say("Yes, sir?")
-                    text = voice.listen()
+                uncertain = source == "mentioned"   # "I told Jarvis..." vs "Jarvis, ..."
+                if source == "typed":
+                    print(f"You: {text}")
+                elif uncertain:
+                    print(f"You (mentioned JARVIS): {text}")
+                else:
                     if not text:
-                        print("(Didn't catch anything.)\n")
-                        continue
-                print(f"You (spoken): {text}")
+                        # Just his name: acknowledge, then listen for the command
+                        print(profile.personalize("JARVIS: Yes, sir?"))
+                        say("Yes, sir?")
+                        text = voice.listen()
+                        if not text:
+                            print("(Didn't catch anything.)\n")
+                            continue
+                    print(f"You (spoken): {text}")
+                outcome = hear_the_rest(handle(text, uncertain))
 
-            outcome = hear_the_rest(handle(text, uncertain))
             if outcome == "exit":
                 break
             if outcome == "ignored":

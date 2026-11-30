@@ -165,6 +165,25 @@ def calendar_events(days=7, max_results=20):
     return "\n".join(lines) or "Nothing on the calendar."
 
 
+def upcoming_events(minutes=15):
+    """Timed events starting within the next few minutes, as
+    [{"id", "title", "start" (datetime), "location"}]. Used for reminders."""
+    import datetime as dt
+    now = dt.datetime.now(dt.timezone.utc)
+    items = _service("calendar", "v3").events().list(
+        calendarId="primary", timeMin=now.isoformat(),
+        timeMax=(now + dt.timedelta(minutes=minutes)).isoformat(),
+        singleEvents=True, orderBy="startTime", maxResults=10).execute().get("items", [])
+    events = []
+    for e in items:
+        start = e.get("start", {}).get("dateTime")
+        if start:                                    # skip all-day events
+            events.append({"id": e["id"], "title": e.get("summary", "an event"),
+                           "start": dt.datetime.fromisoformat(start),
+                           "location": e.get("location", "")})
+    return events
+
+
 def calendar_add(title, start, end, location="", description=""):
     def when(t):
         return {"date": t} if len(t) == 10 else {"dateTime": t}

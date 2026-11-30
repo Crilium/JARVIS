@@ -223,3 +223,43 @@ def test_barge_in_ignores_his_own_echo(jarvis, monkeypatch, heard, speaking, sho
         time.sleep(0.1)
     listener.stop()
     assert voice.INTERRUPTED.is_set() == should_stop
+
+
+# ---- Speaking up on his own ----
+
+@pytest.fixture
+def fresh_routines(tmp_path, monkeypatch):
+    from jarvis import routines
+    monkeypatch.setattr(routines, "ROUTINES_FILE", str(tmp_path / "routines.json"))
+    return routines
+
+
+def test_routine_speaks_up(claude):
+    outcome = main.run_event(("routine", "test", "Tell the user, in one sentence, that "
+                              "this is a test of the routine system."))
+    assert outcome in (None, "done") and "test" in last_reply()
+
+
+def test_routine_stays_quiet_with_nothing_to_say(claude):
+    outcome = main.run_event(("routine", "test", "Only if the number 2 is bigger than "
+                              "the number 5, tell the user so."))
+    assert outcome == "quiet"
+
+
+def test_change_a_routine_by_voice(claude, fresh_routines):
+    main.handle("Move my morning briefing to half past seven, please.")
+    assert "07:30" in fresh_routines.list_routines()
+
+
+def test_interview(claude, fresh_memory, monkeypatch):
+    for answer in ["I'm a mechanical engineering student, and I'm building a six-axis "
+                   "robot arm in my spare time.",
+                   "I live in Austin, Texas.",
+                   "My best friend is called Marcus; we play Valheim together.",
+                   "That's enough for now, thanks."]:
+        main.typed.put(answer)
+    monkeypatch.setattr(voice, "listen", lambda **kw: "")
+    assert main.interview() == "done"
+    assert not main.INTERVIEWING
+    known = fresh_memory.list_memories().lower()
+    assert "austin" in known and "marcus" in known
