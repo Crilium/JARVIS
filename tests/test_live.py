@@ -203,3 +203,23 @@ def test_only_my_voice(jarvis, tmp_path, monkeypatch):
     assert voice.is_users_voice(said_by("am_michael", question).tobytes())
     assert not voice.is_users_voice(said_by("bf_emma", question).tobytes())
     assert not voice.is_users_voice(said_by("bm_george", question).tobytes())
+
+
+@pytest.mark.parametrize("heard, speaking, should_stop", [
+    ("Certainly, sir. The forecast for this afternoon is mostly cloudy with a light "
+     "breeze from the west.", None, False),                       # his own echo
+    ("I'll stop the music now, sir.", None, False),                # his echo saying "stop"
+    ("Stop", "Your next meeting is at four o'clock this afternoon.", True),
+    ("Hold on", "Your next meeting is at four o'clock this afternoon.", True),
+])
+def test_barge_in_ignores_his_own_echo(jarvis, monkeypatch, heard, speaking, should_stop):
+    voice.warm_up_listening()
+    monkeypatch.setattr(voice, "_open_mic", _fake_mic(_speech(heard)))
+    voice._speaking_now[:] = [speaking or heard]
+    voice.INTERRUPTED.clear()
+    listener = voice.InterruptListener().start()
+    deadline = time.time() + len(heard) / 8 + 4
+    while time.time() < deadline and not voice.INTERRUPTED.is_set():
+        time.sleep(0.1)
+    listener.stop()
+    assert voice.INTERRUPTED.is_set() == should_stop

@@ -259,18 +259,45 @@ class InterruptListener:
         self._thread.join(timeout=1.5)
 
     def _heard(self, text):
+        """The interrupt phrase in what was heard, or None. Ignores his own voice
+        echoing back from the speakers: a phrase he's saying himself right now, or
+        speech that's mostly the words he's saying."""
         said = " ".join(_speaking_now).lower()
+        heard_words = re.findall(r"[a-z']+", text)
+        if not heard_words:
+            return None
+        said_words = set(re.findall(r"[a-z']+", said))
+        if len(heard_words) >= 3 and \
+                sum(w in said_words for w in heard_words) / len(heard_words) >= 0.4:
+            return None                    # that's his own sentence, heard again
         for phrase in INTERRUPT_PHRASES:
             pattern = r"\b" + re.escape(phrase) + r"\b"
             if re.search(pattern, text) and not re.search(pattern, said):
                 return phrase
         return None
 
+    def _heard_anything(self, text):
+        """True if this short burst isn't just his own words echoing back."""
+        said_words = set(re.findall(r"[a-z']+", " ".join(_speaking_now).lower()))
+        words = re.findall(r"[a-z']+", text)
+        return bool(words) and not all(w in said_words for w in words)
+
     def _run(self):
         from vosk import KaldiRecognizer
         try:
-            recognizer = KaldiRecognizer(_get_model(), SAMPLE_RATE,
-                                         json.dumps(INTERRUPT_PHRASES + ["[unk]"]))
+            # The FULL recogniser, not one limited to the interrupt words: a tiny
+            # vocabulary forces every sound (including his own voice from the
+            # speakers) into "stop" or "wait". The full one writes down what was
+            # really said, so his echo shows up as his own sentence and is ignored.
+            recognizer = KaldiRecognizer(_get_model(), SAMPLE_RATE)
+            # ...plus the small one, which catches short words the full one can
+            # mishear ("stop" as "starboard"). Its verdict only counts when the full
+            # recogniser agrees someone said just a word or three: his echo is a
+            # whole sentence, and silence or noise is no words at all.
+            spotter = KaldiRecognizer(_get_model(), SAMPLE_RATE,
+                                      json.dumps(INTERRUPT_PHRASES + ["[unk]"]))
+            spotted, spotted_at = None, 0.0
+            last_words, last_words_at = "", 0.0
             audio = queue.Queue()
             with _open_mic(audio):
                 while not self._stop.is_set():
@@ -282,7 +309,17 @@ class InterruptListener:
                         text = json.loads(recognizer.Result()).get("text", "")
                     else:
                         text = json.loads(recognizer.PartialResult()).get("partial", "")
+                    if text:
+                        last_words, last_words_at = text, time.time()
+                    if spotter.AcceptWaveform(chunk):
+                        spotted = self._heard(json.loads(spotter.Result()).get("text", ""))
+                        spotted_at = time.time()
                     phrase = self._heard(text)
+                    if not phrase and spotted and time.time() - spotted_at < 2 and \
+                            time.time() - last_words_at < 2 and \
+                            1 <= len(last_words.split()) <= 3 and \
+                            self._heard_anything(last_words):
+                        phrase = spotted
                     if phrase:
                         log.info("Interrupted by the user (heard %r)", phrase)
                         INTERRUPTED.set()
