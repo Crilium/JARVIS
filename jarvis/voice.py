@@ -22,6 +22,13 @@ import time
 import winsound
 
 from . import profile
+from .log import log
+
+
+def _warn(message):
+    """Tell the user about a problem with the voice or hearing, and log it."""
+    print(message)
+    log.warning(message.strip().strip("()"))
 
 # ==========================================
 # VOICE SETTINGS
@@ -309,7 +316,7 @@ def warm_up():
             _kokoro.synthesize("Ready.")
         except Exception as error:
             _kokoro_broken = True
-            print(f"(Voice warning: Kokoro unavailable, using online voice: {error})")
+            _warn(f"(Voice warning: Kokoro unavailable, using online voice: {error})")
 
 
 def _synthesize(text, emotion="neutral"):
@@ -320,7 +327,7 @@ def _synthesize(text, emotion="neutral"):
             return _kokoro.synthesize(text, emotion)
         except Exception as error:
             _kokoro_broken = True
-            print(f"\n(Voice warning: Kokoro failed, switching to online voice: {error})")
+            _warn(f"\n(Voice warning: Kokoro failed, switching to online voice: {error})")
     return _synthesize_edge(text)
 
 
@@ -358,7 +365,7 @@ def speak(text):
     try:
         _speak_neural(text)
     except Exception as error:
-        print(f"\n(Voice warning: using basic Windows voice for this line: {error})")
+        _warn(f"\n(Voice warning: using basic Windows voice for this line: {error})")
         _speak_offline(text)
 
 
@@ -518,7 +525,7 @@ class StreamingSpeaker:
             try:
                 _play_audio(future.result(timeout=15))
             except Exception as error:
-                print(f"\n(Voice warning: using basic Windows voice for this line: {error})")
+                _warn(f"\n(Voice warning: using basic Windows voice for this line: {error})")
                 try:
                     _speak_offline(sentence)
                 except Exception:
@@ -627,7 +634,7 @@ def warm_up_listening():
                     _whisper._start()
         except Exception as error:
             _whisper.broken = True
-            print(f"(Speech warning: Whisper unavailable, using basic recognition: {error})")
+            _warn(f"(Speech warning: Whisper unavailable, using basic recognition: {error})")
 
 
 def _transcribe(pcm, fallback_text):
@@ -638,7 +645,7 @@ def _transcribe(pcm, fallback_text):
         return _whisper.transcribe(pcm)
     except Exception as error:
         _whisper.broken = True
-        print(f"\n(Speech warning: Whisper failed, using basic recognition: {error})")
+        _warn(f"\n(Speech warning: Whisper failed, using basic recognition: {error})")
         return fallback_text
 
 

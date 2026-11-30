@@ -13,3 +13,5 @@
   google_mcp.py        Gmail and Google Calendar
   settings.py          settings you change by voice (saved to settings.json)
 """
+
+__version__ = "0.1.0"

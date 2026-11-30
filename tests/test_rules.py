@@ -103,3 +103,24 @@ def test_approval_questions():
     assert agent.plan_question(["rename the photos"]) == "May I rename the photos, sir?"
     many = agent.plan_question(["a", "b", "c"])
     assert many.startswith("Here's what I'd like to do") and ", and c" in many
+
+
+# ---- log file ----
+
+def test_log_keeps_conversations_private_by_default(tmp_path, monkeypatch):
+    import logging
+    from jarvis import log as logfile
+    path = tmp_path / "test.log"
+    handler = logging.FileHandler(path, encoding="utf-8")
+    logfile.log.addHandler(handler)
+    logfile.log.setLevel(logging.INFO)
+    try:
+        monkeypatch.setattr(logfile, "LOG_CONVERSATIONS", False)
+        logfile.heard("my secret plans for Tuesday")
+        monkeypatch.setattr(logfile, "LOG_CONVERSATIONS", True)
+        logfile.heard("what time is it")
+    finally:
+        logfile.log.removeHandler(handler)
+        handler.close()
+    text = path.read_text(encoding="utf-8")
+    assert "secret" not in text and "27 characters" in text and "what time is it" in text

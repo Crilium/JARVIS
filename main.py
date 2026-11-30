@@ -16,6 +16,8 @@ import threading
 import time
 
 from jarvis import agent, cloud, desktop, gemma, memory, profile, settings, tools, voice
+from jarvis import log as logfile
+from jarvis.log import log
 from jarvis.personality import system_prompt
 
 # ==========================================
@@ -195,6 +197,7 @@ class Reply:
     def close(self):
         """Finish the reply. Returns the signal, if the brain sent one."""
         self.pause()
+        logfile.replied(self.signal or self.text)
         if self.signal == "ignored":
             print("(That didn't sound like it was for me - staying quiet.)\n")
         elif self.signal == "go on":
@@ -226,6 +229,7 @@ def ask_jarvis(user_input, uncertain=False):
                 return ask_claude(user_input, note)
             except agent.AgentError as error:
                 print(f"\n(Claude agent unavailable: {error} Answering with Gemma.)")
+                log.warning("Claude agent unavailable, using Gemma: %s", error)
         return ask_gemma(user_input, note)
     finally:
         desktop.end_request()
@@ -320,6 +324,7 @@ def ask_gemma(user_input, note=""):
                                      "content": result})
         return reply.close()
     except gemma.GemmaError as error:
+        log.warning("Gemma failed: %s", error)
         del conversation[start:]          # forget the failed question
         reply.close()
         print(f"\nJARVIS: {error}\n")
@@ -484,6 +489,12 @@ settings.register(
     "choice", lambda: desktop.REAL_MOUSE, lambda v: setattr(desktop, "REAL_MOUSE", v),
     choices=["off", "ask", "on"])
 settings.register(
+    "log_conversations",
+    "Write what the user says and JARVIS's replies into his log file (for tracking "
+    "down misunderstandings). OFF = the log only notes that something was said.",
+    "bool", lambda: logfile.LOG_CONVERSATIONS,
+    lambda v: setattr(logfile, "LOG_CONVERSATIONS", v))
+settings.register(
     "show_moods",
     "Print the mood tags under each reply on screen.",
     "bool", lambda: SHOW_EMOTIONS, _set_global("SHOW_EMOTIONS"))
@@ -505,6 +516,7 @@ def handle(user_input, uncertain=False):
     cut off mid-sentence) or "done"."""
     global SPEAK_REPLIES
     command = user_input.lower().strip(" .,!?")
+    logfile.heard(user_input, "not addressed" if uncertain else "to JARVIS")
 
     if not uncertain:
         if command in ("exit", "goodbye", "shut down", "shutdown"):
@@ -602,12 +614,16 @@ def keyboard_reader(typed):
 # ==========================================
 
 def main():
+    logfile.setup()     # <data folder>/logs/jarvis.log
     moved = profile.move_old_files()   # personal files used to sit in the code folder
     if moved:
         print(f"(Moved your {', '.join(moved)} to {profile.DATA_DIR})")
     settings.load()     # settings you changed by voice last time
     if not profile.NAME:
         first_run()
+    log.info("Brain: %s | Claude connection: %s%s | Gemma: %s", BRAIN, cloud.CONNECTION,
+             "" if cloud.available() else f" (not available: {cloud.why_unavailable()})",
+             gemma.MODEL)
     voice.setup_mic()   # saved mic if plugged in, otherwise ask which one
     startup()
     # Load the brain, the voice and speech recognition all at once. With the
@@ -671,6 +687,7 @@ def main():
             print("\n\nJARVIS: Shutting down.")
             break
         except Exception as error:
+            log.exception("Problem in the listening loop")
             print(f"\nJARVIS: Microphone problem: {error}")
             print("Retrying in 3 seconds...\n")
             time.sleep(3)

@@ -589,6 +589,7 @@ TOOLS = [
 
 # ---- Keyboard and mouse control (desktop.py) ----
 from . import desktop  # noqa: E402
+from .log import log  # noqa: E402
 
 desktop.CONFIRM = lambda question: CONFIRM(question)   # use main.py's yes/no prompt
 _DESKTOP = (desktop.list_controls, desktop.click_control, desktop.set_text, desktop.use_menu,
@@ -722,6 +723,7 @@ def run(name, args):
     except TypeError as error:
         return f"Error: wrong details for {name}: {error}"
     except Exception as error:
+        log.exception("Tool %s failed", name)
         return f"Error while running {name}: {error}"
     finally:
         # Some apps jump to the front when used, even from the background.

@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import cloud
 from . import google_mcp
 from . import tools
+from .log import log
 
 # ==========================================
 # AGENT SETTINGS
@@ -304,6 +305,7 @@ class AgentBrain:
         for line in proc.stderr:
             if line.strip():
                 self.last_error = line.strip()[:200]
+                log.warning("Claude Code: %s", line.strip()[:500])
 
     def restart(self):
         self.stop(keep_mcp=True)

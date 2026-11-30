@@ -12,7 +12,7 @@ import pytest
 import requests
 
 import main
-from jarvis import cloud, gemma, voice
+from jarvis import cloud, voice
 
 pytestmark = pytest.mark.live
 

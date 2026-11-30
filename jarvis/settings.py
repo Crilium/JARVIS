@@ -71,6 +71,9 @@ def change_setting(setting, value):
     old = spec["get"]()
     spec["set"](new)
     save()
+    from .log import log
+    log.info("Setting changed: %s = %s (was %s)", setting,
+             "(hidden)" if setting == "user_name" else _show(new), _show(old))
     return f"Setting changed: {setting} is now {_show(new)} (was {_show(old)}). Saved."
 
 
