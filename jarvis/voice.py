@@ -50,13 +50,24 @@ KOKORO_MOOD_STRENGTH = 1.6      # how strongly moods change his delivery (1 = su
 # now get a natural, livelier melody from the voice model itself instead.
 KOKORO_QUESTION_RISE = 0.0       # semitones to force a yes/no question up at the end (0 = off)
 KOKORO_STATEMENT_FALL = 0.0      # semitones to force a statement down at the end (0 = off)
-KOKORO_TEMPO_VARIETY = 0.07    # how much his pace varies sentence to sentence (0 = metronome,
+KOKORO_TEMPO_VARIETY = 0.04    # how much his pace varies sentence to sentence (0 = metronome,
                                  # 0.07 = natural, 0.12 = very lively). Short lines come out
                                  # quicker, questions and long explanations a touch slower.
 KOKORO_EFFECT = 0.5              # "AI assistant" sheen: 0 = clean voice, 0.5 = subtle, 1 = strong
-KOKORO_CLAUSE_PAUSE = 0.15       # seconds to pause at commas (Kokoro default 0.1)
-KOKORO_SENTENCE_PAUSE = 0.3      # seconds to pause between sentences (default 0.25)
-KOKORO_PYTHON = os.path.join(_HERE, "kokoro", "env", "Scripts", "python.exe")
+KOKORO_CLAUSE_PAUSE = 0.1      # seconds to pause at commas (Kokoro default 0.1)
+KOKORO_SENTENCE_PAUSE = 0.25     # seconds to pause between sentences (default 0.25)
+def _engine_python():
+    """The Python that runs the voice and Whisper engines: the one running JARVIS
+    when it has them installed (.venv, see requirements.txt), otherwise the older
+    separate environment in kokoro/env."""
+    import importlib.util
+    import sys
+    if importlib.util.find_spec("kokoro_onnx") and importlib.util.find_spec("faster_whisper"):
+        return sys.executable
+    return os.path.join(_HERE, "kokoro", "env", "Scripts", "python.exe")
+
+
+KOKORO_PYTHON = _engine_python()
 KOKORO_SERVER = os.path.join(_HERE, "kokoro", "kokoro_server.py")
 
 # Edge (online Ryan voice, used as backup)

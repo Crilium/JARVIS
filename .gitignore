@@ -20,3 +20,6 @@ __pycache__/
 *.pyc
 *.log
 logs/
+
+# Python environment (recreate with requirements.txt)
+.venv/

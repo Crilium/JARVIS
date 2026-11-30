@@ -1,0 +1,31 @@
+# Everything JARVIS needs, for Python 3.12 (Windows).
+# Set up:   py -3.12 -m venv .venv
+#           .venv\Scripts\python -m pip install -r requirements.txt
+# Engines downloaded separately (not in git): kokoro/kokoro-v1.0.onnx,
+# kokoro/voices-v1.0.bin, the Vosk and Whisper models (fetched on first use),
+# and, for the Gemma brain, Ollama with the gemma4:12b model.
+
+# Listening
+sounddevice==0.5.6
+vosk==0.3.45
+faster-whisper==1.2.1
+numpy==2.5.5
+
+# Speaking
+kokoro-onnx==0.6.1
+soundfile==0.14.0
+praat-parselmouth==0.4.7
+edge-tts==7.3.1
+pyttsx3==2.99
+
+# Brains and connections
+requests==2.34.2
+keyring==25.7.0
+google-api-python-client==2.202.0
+google-auth-oauthlib==1.5.0
+
+# PC control
+psutil==7.2.2
+pillow==13.0.0
+pywin32==312
+uiautomation==2.0.29
