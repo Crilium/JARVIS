@@ -10,7 +10,9 @@ Changes are saved to settings.json and loaded again next time JARVIS starts.
 import json
 import os
 
-SETTINGS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "settings.json")
+from .profile import data_file
+
+SETTINGS_FILE = data_file("settings.json")
 
 _registry = {}
 
@@ -19,7 +21,7 @@ _FALSE = {"off", "false", "no", "disable", "disabled", "0", "deactivate", "stop"
 
 
 def register(name, description, kind, get, set, choices=None, low=None, high=None):
-    """kind is 'bool', 'number' or 'choice'."""
+    """kind is 'bool', 'number', 'choice' or 'text'."""
     _registry[name] = dict(description=description, kind=kind, get=get, set=set,
                            choices=choices, low=low, high=high)
 
@@ -34,6 +36,8 @@ def _parse(spec, value):
         if text in _FALSE:
             return False
         raise ValueError("expected on or off")
+    if spec["kind"] == "text":
+        return " ".join(str(value).split())
     if spec["kind"] == "number":
         number = float(text.rstrip("%x"))
         if spec["low"] is not None and not spec["low"] <= number <= spec["high"]:

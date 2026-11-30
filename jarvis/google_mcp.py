@@ -14,7 +14,7 @@ One-time setup:
   1. pip install google-api-python-client google-auth-oauthlib keyring
   2. In Google Cloud Console create an OAuth "Desktop app" client, enable the
      Gmail API and Google Calendar API, and download the JSON as
-     S:\\JARVIS\\google_client.json
+     google_client.json in your JARVIS data folder (C:\\Users\\<you>\\.jarvis)
   3. python jarvis/google_mcp.py --login     (opens the browser to sign in once)
 """
 
@@ -24,8 +24,9 @@ import os
 import sys
 from email.mime.text import MIMEText
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the JARVIS folder
-CLIENT_FILE = os.path.join(HERE, "google_client.json")
+# The user's data folder (same rule as profile.py; this file also runs on its own)
+DATA_DIR = os.environ.get("JARVIS_DATA") or os.path.join(os.path.expanduser("~"), ".jarvis")
+CLIENT_FILE = os.path.join(DATA_DIR, "google_client.json")
 KEYRING_SERVICE = "JARVIS-Google"
 KEYRING_USER = "oauth-token"
 SCOPES = [

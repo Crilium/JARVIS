@@ -15,8 +15,8 @@ import re
 import threading
 import time
 
-from jarvis import agent, cloud, desktop, gemma, memory, settings, tools, voice
-from jarvis.personality import SYSTEM_PROMPT
+from jarvis import agent, cloud, desktop, gemma, memory, profile, settings, tools, voice
+from jarvis.personality import system_prompt
 
 # ==========================================
 # JARVIS CONFIGURATION
@@ -68,7 +68,7 @@ def instructions(memory_budget=None, mind=None):
     if mind is not None:
         mind.clear()
         mind.update(ids)
-    return SYSTEM_PROMPT + text
+    return system_prompt() + text
 
 
 def with_reminders(user_input, mind):
@@ -81,7 +81,7 @@ def with_reminders(user_input, mind):
 
 brain = agent.AgentBrain(lambda: instructions(None, claude_mind))        # the Claude agent keeps its own memory
 atexit.register(brain.stop)                   # close Claude when JARVIS exits
-conversation = [{"role": "system", "content": SYSTEM_PROMPT}]   # Gemma's memory
+conversation = [{"role": "system", "content": ""}]   # Gemma's memory (filled on first use)
 
 
 def use_agent():
@@ -103,7 +103,8 @@ def startup():
     print("=" * 50)
     print("          J.A.R.V.I.S SYSTEM")
     print("=" * 50)
-    print("Status: ONLINE")
+    print("Status: ONLINE" + (f" - working for {profile.NAME}" if profile.NAME else ""))
+    print("Your data:", profile.DATA_DIR)
     if use_agent():
         print("Brain: Claude agent (your subscription) - Gemma is the offline backup")
     elif cloud.PRIVATE_MODE:
@@ -292,7 +293,7 @@ def approve_step(tool_name, tool_input, plan_ok):
 
 def ask_gemma(user_input, note=""):
     """Gemma answers, running any PC actions he asks for, then replies."""
-    if len(conversation) == 1 or conversation[0]["content"] == SYSTEM_PROMPT:
+    if len(conversation) == 1 or "WORKING MEMORY" not in conversation[0]["content"]:
         # new conversation (or she's taking over from Claude): load her working memory
         conversation[0]["content"] = instructions(gemma.MEMORY_BUDGET, gemma_mind)
     start = len(conversation)
@@ -331,7 +332,7 @@ def ask_gemma(user_input, note=""):
 
 def say(text):
     if SPEAK_REPLIES:
-        voice.speak(text)
+        voice.speak(profile.personalize(text))   # "sir" -> what the user likes
 
 
 # Anything typed + ENTER lands here (filled by keyboard_reader)
@@ -340,6 +341,7 @@ typed = queue.Queue()
 
 def confirm(question):
     """Ask a yes/no question out loud; True only for a clear yes."""
+    question = profile.personalize(question)
     print(f"\nJARVIS: {question} (yes/no)")
     say(question)
     answer = ""
@@ -354,6 +356,7 @@ def confirm(question):
 
 def notify(message):
     """Alerts from background tools, e.g. a timer finishing."""
+    message = profile.personalize(message)
     print(f"\nJARVIS: {voice.strip_emotions(message)}\n")
     say(message)
 
@@ -388,6 +391,20 @@ def _set_effort(value):
         brain.restart()           # takes effect in a fresh Claude session
 
 
+settings.register(
+    "user_name", "The user's name.", "text",
+    lambda: profile.NAME, lambda v: setattr(profile, "NAME", v))
+settings.register(
+    "call_me",
+    "What JARVIS calls the user: sir, ma'am, their name, a nickname, or empty for "
+    "nothing. 'Call me Aaron' -> Aaron.",
+    "text", lambda: profile.CALL_ME, lambda v: setattr(profile, "CALL_ME", v))
+settings.register(
+    "speech_hints",
+    "Extra names JARVIS should recognise when listening (apps, games, people, places), "
+    "comma-separated. Add to the current list when the user says he keeps mishearing "
+    "a name.",
+    "text", lambda: profile.SPEECH_HINTS, lambda v: setattr(profile, "SPEECH_HINTS", v))
 settings.register(
     "brain",
     "Which brain thinks for JARVIS: claude (a Claude agent, smartest, needs internet) "
@@ -514,6 +531,19 @@ def hear_the_rest(outcome):
     return outcome
 
 
+def first_run():
+    """A new user: ask who they are (typed, before JARVIS starts listening)."""
+    print("\nWelcome! Let's set JARVIS up for you.")
+    profile.NAME = input("What's your name? ").strip() or "friend"
+    call = input("What should JARVIS call you? (Enter for 'sir'; or ma'am, your name, "
+                 "a nickname, or 'nothing'): ").strip()
+    profile.CALL_ME = "" if call.lower() == "nothing" else (call or "sir")
+    profile.SPEECH_HINTS = input("Any app, game or people's names he should recognise? "
+                                 "(comma-separated, Enter to skip): ").strip()
+    settings.save()
+    print(f"Thanks, {profile.NAME}. You can change these any time by asking JARVIS.\n")
+
+
 def keyboard_reader(typed):
     """Background thread: anything typed + ENTER goes into the queue."""
     while True:
@@ -531,7 +561,12 @@ def keyboard_reader(typed):
 # ==========================================
 
 def main():
+    moved = profile.move_old_files()   # personal files used to sit in the code folder
+    if moved:
+        print(f"(Moved your {', '.join(moved)} to {profile.DATA_DIR})")
     settings.load()     # settings you changed by voice last time
+    if not profile.NAME:
+        first_run()
     voice.setup_mic()   # saved mic if plugged in, otherwise ask which one
     startup()
     # Load the brain, the voice and speech recognition all at once. With the
@@ -563,7 +598,7 @@ def main():
             else:
                 if not text:
                     # Just his name: acknowledge, then listen for the command
-                    print("JARVIS: Yes, sir?")
+                    print(profile.personalize("JARVIS: Yes, sir?"))
                     say("Yes, sir?")
                     text = voice.listen()
                     if not text:

@@ -165,3 +165,24 @@ MEMORY AND PREFERENCES:
 
 Your designation is JARVIS.
 """
+
+
+ADDRESS_LINE = '- Address the user respectfully as "sir", but not in every sentence.'
+
+
+def system_prompt():
+    """The instructions, personalized: the user's name and what to call them."""
+    from . import profile
+    text = SYSTEM_PROMPT
+    if profile.CALL_ME.strip():
+        line = f'- Address the user respectfully as "{profile.CALL_ME.strip()}", ' \
+               "but not in every sentence."
+    else:
+        line = "- Address the user naturally, without a title like sir."
+    text = profile.personalize(text.replace(ADDRESS_LINE, "@@ADDRESS@@"))
+    text = text.replace("@@ADDRESS@@", line)
+    if profile.NAME:
+        text = text.replace("You are JARVIS, an advanced personal AI assistant.",
+                            "You are JARVIS, an advanced personal AI assistant. "
+                            f"You work for {profile.NAME}.", 1)
+    return text

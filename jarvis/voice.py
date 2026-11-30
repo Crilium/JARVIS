@@ -21,6 +21,8 @@ import threading
 import time
 import winsound
 
+from . import profile
+
 # ==========================================
 # VOICE SETTINGS
 # ==========================================
@@ -67,9 +69,14 @@ WHISPER_MODEL = "base.en"        # "base.en" ~0.5s per command; "small.en" ~1.5s
 WHISPER_THREADS = 8              # processor threads Whisper may use
 WHISPER_SERVER = os.path.join(_HERE, "whisper", "whisper_server.py")
 # Words you say a lot - names, apps, places. Whisper will favour these spellings.
-WHISPER_HINTS = ("JARVIS, sir, Spotify, Discord, Steam, YouTube, Chrome, VS Code, Ollama, "
-                 "Gemma, Minecraft, Roblox, Valheim, Terraria, War Thunder, Bambu Studio, "
-                 "PrusaSlicer, FL Studio.")
+# Words Whisper should expect (names it might otherwise mishear). The user's
+# own apps, games and people are added from the speech_hints setting.
+WHISPER_HINTS = "JARVIS, Spotify, Discord, Steam, YouTube, Chrome, VS Code."
+
+
+def whisper_hints():
+    extra = ", ".join(w for w in (profile.NAME, profile.CALL_ME, profile.SPEECH_HINTS) if w)
+    return f"{WHISPER_HINTS} {extra}".strip()
 LISTEN_TIMEOUT = 10             # seconds to wait for you to start talking
 # How long to keep listening after you go quiet before JARVIS treats it as the
 # end of what you're saying. The speech recogniser decides after ~0.5s of
@@ -99,7 +106,7 @@ SAMPLE_RATE = 16000
 # Which microphone to use. Picked at startup by setup_mic() and remembered in
 # mic.json. None = Windows default. Type 'mics' in JARVIS to pick a different one.
 MIC_DEVICE = None
-MIC_FILE = os.path.join(_HERE, "mic.json")
+MIC_FILE = profile.data_file("mic.json")
 
 
 def mic_name():
@@ -571,7 +578,7 @@ class _Whisper:
             with wave.open(self.wav, "wb") as w:
                 w.setnchannels(1); w.setsampwidth(2); w.setframerate(SAMPLE_RATE)
                 w.writeframes(pcm)
-            self.proc.stdin.write(json.dumps({"audio_file": self.wav, "hints": WHISPER_HINTS}) + "\n")
+            self.proc.stdin.write(json.dumps({"audio_file": self.wav, "hints": whisper_hints()}) + "\n")
             self.proc.stdin.flush()
             reply = json.loads(self.proc.stdout.readline() or '{"error": "Whisper stopped"}')
         if "error" in reply:

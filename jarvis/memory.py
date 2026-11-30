@@ -13,7 +13,7 @@ JARVIS's memory, modelled on a human's.
         restaurant?") and can try different words.
 
   ASSOCIATIONS
-      - tags: when saving "Aaron drives a 2018 Honda Civic", the brain also tags
+      - tags: when saving "the user drives a 2018 Honda Civic", the brain also tags
         it car, vehicle, honda, civic, driving... so "my car" finds it;
       - links: related memories point to each other (car <-> insurance renewal <->
         mechanic), so recalling one brings the others along.
@@ -33,9 +33,10 @@ import os
 import re
 import sqlite3
 
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DB_FILE = os.path.join(_ROOT, "memory.db")
-OLD_FILE = os.path.join(_ROOT, "memory.json")      # imported once, then renamed
+from .profile import CODE_DIR, data_file  # noqa: E402
+
+DB_FILE = data_file("memory.db")
+OLD_FILE = os.path.join(CODE_DIR, "memory.json")   # very old format: imported once
 
 CATEGORIES = ["about_user", "preference", "people", "projects", "conversation", "other"]
 ALWAYS_IN_MIND = ("about_user", "preference")      # who you are + how you like things
@@ -411,7 +412,7 @@ TOOLS = [
           "projects; conversation = summaries; other = anything else (films watched, "
           "one-off events).", ["fact", "tags", "importance"],
           fact={"type": "string", "description": "One clear standalone sentence, e.g. "
-                "'Aaron drives a 2018 Honda Civic'"},
+                "'The user drives a 2018 Honda Civic'"},
           category={"type": "string", "enum": CATEGORIES},
           importance={"type": "integer", "description": "5 core (name, key preferences), "
                       "4 important/ongoing, 3 useful, 2 minor, 1 trivial"},
