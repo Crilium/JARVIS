@@ -6,6 +6,10 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
+  <!-- The HUD backdrop: a faint blueprint grid with a notch at the top -->
+  <div id="grid" aria-hidden="true"></div>
+  <div id="notch" aria-hidden="true"></div>
+
   <!-- JARVIS's face: the memory constellation (or the orb, setting "face"); a simple glow without WebGL -->
   <canvas id="orb"></canvas>
   <div id="glow" class="hidden"></div>
@@ -15,6 +19,7 @@
     <div class="brand">J.A.R.V.I.S.</div>
     <div id="status" class="pill">Starting</div>
     <div class="actions">
+      <div id="hud-clock" class="mono"></div>
       <button id="mic" class="icon" title="Microphone on/off" aria-label="Microphone on/off">
         <svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
       </button>
@@ -24,12 +29,16 @@
     </div>
   </header>
 
-  <main id="transcript" aria-live="polite"></main>
+  <!-- Widgets open here (app/ui/widgets.js). The conversation lives in the "chat"
+       widget; while that's closed it waits in this hidden holder. -->
+  <div id="widgets"></div>
+  <div id="holder" class="hidden"><main id="transcript" aria-live="polite"></main></div>
 
   <form id="composer" autocomplete="off">
     <input id="message" placeholder="Type to JARVIS, or just say his name..." maxlength="2000">
     <button type="submit">Send</button>
   </form>
+  <nav id="dock" aria-label="Widgets"></nav>
 
   <!-- ===================== FIRST-RUN SETUP ===================== -->
   <section id="setup" class="overlay hidden" aria-label="Setup">

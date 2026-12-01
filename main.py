@@ -17,7 +17,7 @@ import threading
 import time
 
 from jarvis import (agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance, memory,
-                    permissions, profile, router, routines, settings, tools, voice)
+                    permissions, profile, router, routines, settings, tools, voice, widgets)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -767,6 +767,8 @@ tools.FUNCTIONS.update(routines.FUNCTIONS)    # list_routines, set_routine, remo
 tools.TOOLS.extend(routines.TOOLS)
 tools.FUNCTIONS.update(curiosity.FUNCTIONS)   # wonder, settle_question, list_questions
 tools.TOOLS.extend(curiosity.TOOLS)
+tools.FUNCTIONS.update(widgets.FUNCTIONS)     # open_widget, close_widget, list_widgets
+tools.TOOLS.extend(widgets.TOOLS)
 
 
 # ==========================================

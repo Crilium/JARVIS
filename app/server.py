@@ -44,6 +44,7 @@ class AppServer:
         self.started = False
         self.http = None
         self.mic_lock = threading.Lock()   # one microphone check at a time
+        self._widgets_started = False      # default widgets opened yet?
         face.connect(self._face_event)
 
     # ---------- events to the page ----------
@@ -225,6 +226,63 @@ class AppServer:
         log.info("Voice sample: imported a %s", "recording" if wav else "transcript")
         return {"note": note, "status": fishspeech.sample_status(),
                 "path": fishspeech.VOICE_SAMPLE}
+
+    # ---------- widgets (see jarvis/widgets.py) ----------
+
+    def api_widgets(self, _):
+        """The widgets that are open, for when the page (re)loads."""
+        from jarvis import widgets
+        if not self._widgets_started:
+            self._widgets_started = True
+            widgets.open_defaults()
+        return widgets.open_now()
+
+    def api_widget_open(self, body):
+        """The dock's buttons open built-in widgets (the page hears it as an event)."""
+        from jarvis import widgets
+        widget_id = str(body.get("id", ""))
+        if widget_id not in widgets.BUILT_IN:
+            return {"error": "Unknown widget."}
+        return {"result": widgets.show(widget_id)}
+
+    def api_widget_close(self, body):
+        from jarvis import widgets
+        return {"result": widgets.close(str(body.get("id", "")))}
+
+    def api_system(self, _):
+        import psutil
+        battery = psutil.sensors_battery()
+        return {"cpu": psutil.cpu_percent(interval=None),
+                "memory": psutil.virtual_memory().percent,
+                "disk": psutil.disk_usage("C:/").percent,
+                "battery": round(battery.percent) if battery else None,
+                "charging": bool(battery and battery.power_plugged)}
+
+    def api_timers(self, _):
+        from jarvis import tools
+        return [{"label": t["label"], "ends_at": t["ends_at"]}
+                for t in tools._load_timers()]
+
+    def api_media(self, body):
+        from jarvis import tools
+        action = body.get("action")
+        if action in ("play_pause", "next", "previous", "stop"):
+            return {"result": tools.media(action)}
+        if action in ("up", "down", "mute"):
+            return {"result": tools.volume(action)}
+        return {"error": "Unknown media action."}
+
+    def api_notes(self, body):
+        """Read the notepad, or save it when the page sends text."""
+        path = profile.data_file("notes.txt")
+        if "text" in body:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(str(body["text"])[:100_000])
+            return {"ok": True}
+        if not os.path.isfile(path):
+            return {"text": ""}
+        with open(path, encoding="utf-8") as f:
+            return {"text": f.read()}
 
     def api_memory_graph(self, _):
         """Every memory and link, once, for the constellation face (changes then

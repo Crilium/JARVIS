@@ -34,6 +34,13 @@ function showFace(state) {
   $("glow").className = $("glow").classList.contains("hidden") ? "hidden" : state;
 }
 
+// ---------------- widgets and the header clock ----------------
+const { initWidgets } = await import("/widgets.js");
+const widgets = initWidgets(api);
+const hudClock = () => { $("hud-clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); };
+hudClock();
+setInterval(hudClock, 10000);
+
 // ---------------- status ----------------
 const LABELS = { idle: 'Say "JARVIS"', listening: "Listening", thinking: "Thinking",
                  speaking: "Speaking" };
@@ -83,6 +90,8 @@ events.onmessage = (message) => {
     current = null;
   } else if (type === "note") {
     addMessage("note", value);
+  } else if (type === "widget") {
+    widgets.handle(value);
   } else if (type === "download") {
     showDownload(value);
   }
