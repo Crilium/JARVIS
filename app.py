@@ -3,6 +3,10 @@ J.A.R.V.I.S as a desktop app: run this to start him in his own window.
 
     .venv\\Scripts\\python app.py
 
+Or double-click the JARVIS icon on the Desktop / in the Start menu (made by
+extras\\make_shortcuts.py), which starts him the same way without a terminal.
+Starting him while he's already open just brings his window to the front.
+
 The window shows his face, a live transcript and a box to type to him, plus the
 first-run setup wizard and the settings screen (app/ui). JARVIS himself runs
 behind it exactly as in a terminal (main.py), listening for his name. Closing the
@@ -16,6 +20,7 @@ import sys
 import webbrowser
 
 import main
+from jarvis import instance
 from app.server import AppServer
 from jarvis.log import log
 
@@ -23,6 +28,7 @@ WINDOW_SIZE = (1000, 780)
 # Title bar colours (Windows 11): the same near-black as the window, light text
 TITLE_BAR = "#050508"
 TITLE_TEXT = "#7cc4f5"
+ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app", "jarvis.ico")
 
 
 def _colorref(hex_colour):
@@ -49,6 +55,24 @@ def style_title_bar(window):
         set_attribute(36, _colorref(TITLE_TEXT))     # title text colour
     except Exception as error:
         log.warning("Couldn't colour the title bar: %s", error)
+    set_icon(window)
+
+
+def set_icon(window):
+    """His own icon in the title bar and taskbar (made by extras\\make_shortcuts.py)."""
+    import ctypes
+    if not os.path.exists(ICON):
+        return
+    try:
+        hwnd = ctypes.c_void_p(window.native.Handle.ToInt64())
+        user = ctypes.windll.user32
+        user.LoadImageW.restype = ctypes.c_void_p
+        user.SendMessageW.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p)
+        for which, size in ((0, 16), (1, 32)):       # ICON_SMALL, ICON_BIG
+            icon = user.LoadImageW(None, ICON, 1, size, size, 0x10)   # from the file
+            user.SendMessageW(hwnd, 0x80, which, icon)                # WM_SETICON
+    except Exception as error:
+        log.warning("Couldn't set the window icon: %s", error)
 
 
 def run():
@@ -86,6 +110,14 @@ def confirm_close(window):
 
 
 if __name__ == "__main__":
+    if instance.already_running():
+        sys.exit(0)
+    try:
+        # his own taskbar button, not grouped with other Python programs
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("JARVIS.App")
+    except Exception:
+        pass
     try:
         run()
     finally:

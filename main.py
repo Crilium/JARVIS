@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from jarvis import (agent, cloud, curiosity, desktop, face, fishspeech, gemma, memory,
+from jarvis import (agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance, memory,
                     permissions, profile, router, routines, settings, tools, voice)
 from jarvis import log as logfile
 from jarvis.log import log
@@ -1192,6 +1192,9 @@ def start_engines(ask_about_mic=True):
 
 def main():
     """Run JARVIS in a terminal (app.py runs him in a window)."""
+    if instance.already_running():
+        print("JARVIS is already running (in his window or another terminal).")
+        return
     boot()
     if needs_setup():
         first_run()
