@@ -34,6 +34,7 @@ MODEL = "fish-speech-1.5"  # the checkpoints/<MODEL> folder inside FOLDER
 NEEDS_FREE_MB = 4500       # graphics memory Fish needs; less than this -> Kokoro
 COMPILE = False            # setting fish_compile: faster after a slow first start (needs triton)
 START_TIMEOUT = 240        # seconds to wait for the model to load
+COMPILE_TIMEOUT = 900      # the same when compiling: the very first compile takes minutes
 MAX_RESTARTS = 3           # after this many failures in one session, stay on Kokoro
 SEED = 1234                # same seed every time: the voice stays consistent
 REFERENCE_ID = "jarvis_voice"
@@ -263,7 +264,8 @@ class FishServer:
                                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         started = time.time()
-        while time.time() - started < START_TIMEOUT:
+        timeout = COMPILE_TIMEOUT if COMPILE else START_TIMEOUT
+        while time.time() - started < timeout:
             if self.proc.poll() is not None:
                 raise FishError("the Fish Speech server stopped while loading "
                                 "(see fish_speech.log in JARVIS's data folder)")

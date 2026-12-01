@@ -1199,10 +1199,13 @@ def start_engines(ask_about_mic=True):
                timed("listening", voice.warm_up_listening)]   # Vosk + Whisper
     for loader in loaders:
         loader.start()
-    for loader in loaders:
+    # Gemma can finish loading after the greeting (a question asked meanwhile just
+    # waits for him); Claude's connection must be up first.
+    for loader in loaders if use_agent() else loaders[1:]:
         loader.join()
     log.info("Ready in %.0fs (%s)", time.time() - began,
-             ", ".join(f"{name} {seconds:.0f}s" for name, seconds in took.items()))
+             ", ".join(f"{name} {seconds:.0f}s" for name, seconds in took.items())
+             + ("" if "brain" in took else ", brain still loading"))
     say("JARVIS online. How may I assist you, sir?")
     finished = tools.resume_timers()     # timers carry on across restarts
     if finished:
