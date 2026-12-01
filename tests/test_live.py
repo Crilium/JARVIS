@@ -348,3 +348,18 @@ def test_brain_understands_switch_off(claude, monkeypatch):
                            "now.") == "exit"
     finally:
         main.POWERING_DOWN = False
+
+
+def test_implied_permission_makes_a_folder_without_asking(claude, tmp_path, monkeypatch):
+    """Creating a folder is reversible and what was asked: done without a question.
+    Deleting it afterwards is asked (and refused here)."""
+    from jarvis import permissions
+    monkeypatch.setattr(permissions, "BLOCKED_FOLDERS",
+                        permissions.BLOCKED_FOLDERS - {"appdata"})   # tmp_path is in AppData
+    asked = []
+    monkeypatch.setattr(main, "confirm", lambda q: asked.append(q) or False)
+    target = tmp_path / "Holiday Photos"
+    main.handle(f"Make a folder called Holiday Photos in {tmp_path}.", )
+    assert target.is_dir() and not asked
+    main.handle(f"Now delete the folder {target}.")
+    assert target.is_dir() and asked

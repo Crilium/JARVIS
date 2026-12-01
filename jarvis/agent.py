@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import cloud
 from . import google_mcp
+from . import permissions
 from . import tools
 from .log import log
 
@@ -89,13 +90,20 @@ HOW YOU WORK:
   use the jarvis tools. Prefer them over shell commands.
 - You can also read and search files, search and read the web, and run
   PowerShell commands or change files when a jarvis tool can't do the job.
-- Running commands, creating or changing files, sending email, saving drafts and
-  adding calendar events need the user's OK. BEFORE doing any of them, call
+- Read-only commands, and reversible steps that are part of what the user asked
+  (creating folders and files, renaming, moving, editing a file), need no
+  permission: just do them. Edited files are backed up first in
+  {backups} (index.txt lists where each came from), so an edit can be undone.
+- Steps that can't be undone or reach outside the PC need the user's OK: deleting,
+  overwriting a file, copying over files, sending email, saving drafts, adding
+  calendar events, installing, buying, shutting down, changing system settings,
+  and anything outside the user's own folders. BEFORE doing any of them, call
   request_approval ONCE with the complete list of those steps for this request,
-  each in a few plain spoken words (e.g. "rename the twelve photos in Downloads",
-  "delete the old backup folder"). Then carry them all out; the approvals are
-  handled for you. Never ask permission in your reply text. If you later need a
-  step that wasn't on the list, call request_approval again for just that step.
+  each in a few plain spoken words (e.g. "delete the old backup folder"). Then
+  carry them all out; the approvals are handled for you. Never ask permission in
+  your reply text. If you later need a step that wasn't on the list, call
+  request_approval again for just that step. Don't do extra steps the user didn't
+  ask for.
 - Your replies are spoken aloud. Keep them short and natural: no markdown, lists,
   code blocks, file paths or URLs unless the user asks. After a simple action
   succeeds, a few words is plenty.
@@ -107,7 +115,8 @@ HOW YOU WORK:
   read it to explain how something works or to suggest a change. Only edit it if
   the user asks you to, and tell them to restart you afterwards.
 """.replace("{jarvis_folder}",
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).replace(
+    "{backups}", permissions.BACKUP_FOLDER)
 
 
 class AgentError(Exception):

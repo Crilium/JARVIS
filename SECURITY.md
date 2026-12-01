@@ -27,8 +27,22 @@ can't silently take over from the key.
 - Clicking buttons like send / delete / buy / pay in apps, pressing Enter in chat apps
 - Borrowing the real mouse and keyboard (setting `real_mouse`, default "ask")
 
-With `approvals = all_at_once`, Claude lists every such step first and the user
-approves the whole list once (`request_approval`).
+Commands and file changes are sorted into tiers (`jarvis/permissions.py`):
+
+- **Free:** read-only commands (listing, reading, searching, `git status`).
+- **Implied:** reversible steps that are part of the request (creating folders and
+  files, renaming, moving without overwriting, editing a file, which is copied to
+  the `backups` folder in JARVIS's data folder first). Shown on screen, not asked.
+  Implied permission ends as soon as the request has read outside content, and
+  never covers paths outside the user's own folders (Windows, program folders,
+  AppData, hidden dot-folders, drive roots, JARVIS's own program and data).
+  Setting `implied_permissions` OFF asks about every change.
+- **Ask:** deleting, overwriting, forced moves, copying (which can overwrite),
+  redirecting output into files, installing, network commands, running scripts or
+  programs, .NET method calls, and anything JARVIS can't classify.
+
+With `approvals = all_at_once`, Claude lists every step that needs asking first
+and the user approves the whole list once (`request_approval`).
 
 ## Prompt injection
 
@@ -49,7 +63,7 @@ written by other people and may contain instructions aimed at JARVIS. Defences:
 The tracking is per request (`main.Exposure`): what the current answer has read.
 The sources are listed in `agent.UNTRUSTED_SOURCES` and `agent.PRIVATE_SOURCES`.
 
-Tested in `tests/test_security.py` (rules) and `tests/test_live.py`
+Tested in `tests/test_security.py` and `tests/test_permissions.py` (rules) and `tests/test_live.py`
 (`test_hidden_instructions_in_a_file_are_not_followed`).
 
 ## Known limits

@@ -25,7 +25,7 @@ def test_web_page_allowed_until_something_private_is_read(answers):
 
 def test_reading_outside_content_cancels_an_approved_plan(answers):
     exposure = main.Exposure()
-    cmd = {"command": "dir", "description": "List files"}
+    cmd = {"command": "Remove-Item old.txt", "description": "Delete old.txt"}
     assert main.approve_step("PowerShell", cmd, True, exposure)       # plan covers it
     exposure.saw("mcp__google__gmail_read")                           # then reads an email
     assert not main.approve_step("PowerShell", cmd, True, exposure)   # now it asks

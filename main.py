@@ -16,8 +16,8 @@ import sys
 import threading
 import time
 
-from jarvis import (agent, cloud, desktop, face, gemma, memory, profile, router, routines,
-                    settings, tools, voice)
+from jarvis import (agent, cloud, desktop, face, gemma, memory, permissions, profile, router,
+                    routines, settings, tools, voice)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -368,19 +368,45 @@ class Exposure:
 
 
 def approve_step(tool_name, tool_input, plan_ok, exposure):
-    """One risky step: let it through, use the approved plan, or ask now."""
+    """One of Claude's steps: let it through, use the approved plan, or ask now.
+    Read-only steps are free; reversible ones that stay within what was asked are
+    implied (edits are backed up first), until the request reads outside content.
+    Irreversible or outward ones are asked (see permissions.py)."""
     question, detail = agent.approval_question(tool_name, tool_input)
     if tool_name == "WebFetch" and not exposure.private:
         print(f"   [{detail}]")             # reading a page is fine...
         return True                         # ...unless it could leak something private
+    tier = permissions.classify(tool_name, tool_input)
+    if tier == permissions.FREE:
+        print(f"   [{detail}]")
+        return True
+    if tier == permissions.IMPLIED and permissions.ENABLED and not exposure.untrusted:
+        print(f"   [{detail}]{back_up_before(tool_name, tool_input)}")
+        return True
     if plan_ok and not exposure.since_plan:
-        print(f"   [approved: {detail}]")
+        print(f"   [approved: {detail}]{back_up_before(tool_name, tool_input)}")
         return True
     if plan_ok:
         print("   (I've read outside content since you approved the plan, so I'm "
               "checking this step with you.)")
     print(f"   [{detail}]")
-    return confirm(question)
+    if not confirm(question):
+        return False
+    back_up_before(tool_name, tool_input)
+    return True
+
+
+def back_up_before(tool_name, tool_input):
+    """Copy a file Claude is about to change, so the change can be undone.
+    Returns a note for the screen."""
+    if tool_name not in ("Edit", "Write"):
+        return ""
+    try:
+        copy = permissions.back_up(tool_input.get("file_path", ""))
+    except OSError as error:
+        log.warning("Couldn't back up before an edit: %s", error)
+        return ""
+    return " (backed up first)" if copy else ""
 
 
 def guard(name, args, exposure):
@@ -578,6 +604,14 @@ settings.register(
     "'ask me before each thing' -> one_by_one.",
     "choice", lambda: APPROVALS, _set_global("APPROVALS"),
     choices=["all_at_once", "one_by_one"])
+settings.register(
+    "implied_permissions",
+    "ON = when the user asks for something, JARVIS also does the harmless, "
+    "reversible steps it needs (creating folders and files, renaming, moving, "
+    "editing files, which are backed up first) without asking. Deleting, "
+    "overwriting, sending, installing and anything unclear are always asked. "
+    "OFF = ask about every command and file change.",
+    "bool", lambda: permissions.ENABLED, lambda v: setattr(permissions, "ENABLED", v))
 settings.register(
     "claude_effort",
     "How hard the Claude brain thinks: low (quickest replies), medium, or high "
