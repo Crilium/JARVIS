@@ -1,4 +1,4 @@
-# J.A.R.V.I.S.
+﻿# J.A.R.V.I.S.
 
 A voice assistant for Windows.
 
@@ -30,7 +30,7 @@ should think.
 A voice cloned from a sample you choose. Needs Fish Speech installed separately and
 about 4.5 GB of free graphics memory; otherwise he speaks with Kokoro.
 
-1. In Settings, set `fish_speech_folder` (e.g. `S:\FishSpeech`) and turn on
+1. In Settings, set `fish_speech_folder` (e.g. `C:\FishSpeech`; on a fast SSD it loads much quicker) and turn on
    `fish_compile` (needs `triton-windows` in Fish Speech's Python; without it Fish
    is too slow).
 2. Set `fish_voice_sample` to a clean 10 to 30 second `.wav`, with the exact words
