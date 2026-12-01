@@ -19,9 +19,10 @@ API_URL = "http://localhost:11434/api/chat"
 # Gemma's memory window in tokens. Ollama's default (262k) halves his speed;
 # 12k fits his instructions and tools (~5.5k) plus the conversation.
 CONTEXT = 12288
-# Keep Gemma loaded between questions (Ollama unloads after 5 idle minutes by
-# default, and reloading takes ~15s).
-KEEP_ALIVE = "60m"
+# How long Gemma stays loaded after her last question. She takes ~6.8 GB of the
+# graphics card, which leaves no room for the Fish voice or games, so she's
+# freed after 5 idle minutes (reloading takes ~15s).
+KEEP_ALIVE = "5m"
 OPTIONS = {"num_ctx": CONTEXT}
 # Gemma "thinks" before answering when True: smarter but much slower.
 THINKING = False

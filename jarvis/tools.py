@@ -355,7 +355,7 @@ def take_screenshot():
 OLLAMA_URL = "http://localhost:11434/api/chat"
 VISION_MODEL = "gemma4:12b"        # main.py keeps this in sync with its MODEL
 OLLAMA_OPTIONS = {"num_ctx": 12288}  # main.py keeps these in sync too
-OLLAMA_KEEP_ALIVE = "60m"
+OLLAMA_KEEP_ALIVE = "5m"
 VISION_MAX_SIZE = 1600             # shrink screenshots to this size (smaller = less accurate)
 VISION_MAX_WORDS = 250             # cap on the description length (tokens); shorter = faster
 
