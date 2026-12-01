@@ -1,0 +1,283 @@
+"""
+Agent Skills (https://agentskills.io): folders of instructions JARVIS can learn
+new jobs from.
+
+A skill is a folder with a SKILL.md file: a short YAML header (name and
+description) and Markdown instructions, optionally with scripts/, references/
+and assets/ folders. JARVIS finds the skills in
+
+    <his data folder>\\skills\\<name>\\SKILL.md      (his own; "install skill" puts them here)
+    ~\\.agents\\skills\\<name>\\SKILL.md             (shared with other AI apps)
+
+Only each skill's name and description go into his instructions. When a request
+matches one, the brain calls use_skill to read the full instructions, then
+follows them (reading the skill's other files with read_skill_file when told to).
+
+Skills are instructions he follows, so only install ones you trust: a skill
+can't do anything his normal safety rules wouldn't allow (deleting, sending,
+running scripts and the like still ask you first), but a bad one could ask him
+to try. Installing a skill always asks you first.
+"""
+
+import os
+import re
+import shutil
+import tempfile
+import zipfile
+
+import yaml
+
+from . import face, profile
+from .log import log
+
+ENABLED = True                  # setting skills
+SHARED_FOLDER = os.path.join(os.path.expanduser("~"), ".agents", "skills")
+MAX_SKILLS = 200
+MAX_DEPTH = 3                   # folder levels searched below each skills folder
+MAX_FILE_CHARS = 20000          # longest file read_skill_file returns
+SKIP = {".git", "node_modules", "__pycache__", ".venv"}
+NAME_RULE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+confirm = None                  # set by main: ask the user yes/no (installing)
+
+
+def own_folder():
+    return os.path.join(profile.DATA_DIR, "skills")
+
+
+def folders():
+    """Where skills are looked for, lowest priority first (a skill of the same
+    name in a later folder wins)."""
+    return [SHARED_FOLDER, own_folder()]
+
+
+def parse(path):
+    """(header dict, instructions) from a SKILL.md, or raises ValueError."""
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        text = f.read()
+    match = re.match(r"^---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)(.*)$", text, re.S)
+    if not match:
+        raise ValueError("no --- header at the top")
+    header_text, body = match.groups()
+    try:
+        header = yaml.safe_load(header_text)
+    except yaml.YAMLError:
+        # a common slip: an unquoted colon in a value ("description: Does X: Y")
+        fixed = "\n".join(re.sub(r"^(\s*[\w-]+):\s+(.*:.*)$",
+                                 lambda m: f'{m[1]}: "{m[2].replace(chr(34), chr(39))}"', line)
+                          for line in header_text.splitlines())
+        try:
+            header = yaml.safe_load(fixed)
+        except yaml.YAMLError as error:
+            raise ValueError(f"its header isn't valid YAML ({error})")
+    if not isinstance(header, dict):
+        raise ValueError("its header isn't a list of fields")
+    description = str(header.get("description") or "").strip()
+    if not description:
+        raise ValueError("it has no description")
+    header["description"] = description
+    return header, body.strip()
+
+
+def _skill_files(root):
+    """Every SKILL.md below root (a few levels deep, skipping junk folders)."""
+    if not os.path.isdir(root):
+        return
+    base = root.rstrip("\\/").count(os.sep)
+    for folder, subfolders, files in os.walk(root):
+        subfolders[:] = [s for s in subfolders if s not in SKIP]
+        if folder.count(os.sep) - base >= MAX_DEPTH:
+            subfolders[:] = []
+        if "SKILL.md" in files:
+            yield os.path.join(folder, "SKILL.md")
+            subfolders[:] = []          # a skill's own folders aren't more skills
+
+
+def discover():
+    """{name: {"name", "description", "folder", "path"}} of every usable skill."""
+    found = {}
+    if not ENABLED:
+        return found
+    for root in folders():
+        for path in _skill_files(root):
+            folder = os.path.dirname(path)
+            try:
+                header, _ = parse(path)
+            except (ValueError, OSError) as error:
+                log.warning("Skill %s skipped: %s", path, error)
+                continue
+            name = str(header.get("name") or os.path.basename(folder)).strip()
+            if not NAME_RULE.match(name) or len(name) > 64:
+                log.warning("Skill %s: name %r doesn't follow the rules (still used)", path, name)
+            if name != os.path.basename(folder):
+                log.info("Skill %s: name %r differs from its folder name", path, name)
+            if name in found:
+                log.warning("Skill %r in %s replaces the one in %s", name, folder,
+                            found[name]["folder"])
+            found[name] = {"name": name, "description": header["description"][:1024],
+                           "folder": folder, "path": path}
+            if len(found) >= MAX_SKILLS:
+                return found
+    return found
+
+
+def catalog():
+    """The part of his instructions that lists his skills ("" if none)."""
+    found = discover()
+    if not found:
+        return ""
+    lines = "\n".join(f"- {s['name']}: {s['description']}" for s in found.values())
+    return ("\n\nSKILLS: extra know-how you've been given, each for particular "
+            "tasks. When a request matches a skill's description, call use_skill "
+            "with its name BEFORE doing the task, then follow its instructions "
+            "(they may tell you to read more of its files with read_skill_file, "
+            "or to run its scripts: use the full paths it gives).\n" + lines)
+
+
+def _get(name):
+    found = discover()
+    skill = found.get(str(name).strip())
+    if not skill:
+        known = ", ".join(found) or "none installed"
+        raise ValueError(f"There's no skill called '{name}' (skills: {known}).")
+    return skill
+
+
+def use_skill(name):
+    """The full instructions of one skill, for the brain to follow."""
+    try:
+        skill = _get(name)
+        header, body = parse(skill["path"])
+    except (ValueError, OSError) as error:
+        return f"Error: {error}"
+    files = []
+    for folder, subfolders, names in os.walk(skill["folder"]):
+        subfolders[:] = [s for s in subfolders if s not in SKIP]
+        for file in names:
+            if file != "SKILL.md":
+                files.append(os.path.relpath(os.path.join(folder, file), skill["folder"]))
+        if len(files) > 50:
+            break
+    face.tool("use_skill")
+    log.info("Skill used: %s", skill["name"])
+    listing = ("\nIts other files (read with read_skill_file when the instructions "
+               "say to):\n" + "\n".join(f"- {f}" for f in sorted(files)[:50])) if files else ""
+    return (f'<skill_content name="{skill["name"]}">\n{body}\n</skill_content>\n'
+            f"Skill folder: {skill['folder']} (relative paths in the instructions "
+            f"are inside it).{listing}")
+
+
+def read_skill_file(name, path):
+    """A file from inside a skill's folder (never outside it)."""
+    try:
+        skill = _get(name)
+    except ValueError as error:
+        return f"Error: {error}"
+    root = os.path.realpath(skill["folder"])
+    target = os.path.realpath(os.path.join(root, str(path)))
+    if os.path.commonpath([root, target]) != root:
+        return "Error: that file isn't inside the skill's folder."
+    if not os.path.isfile(target):
+        return f"Error: the skill has no file '{path}'."
+    with open(target, encoding="utf-8", errors="replace") as f:
+        text = f.read(MAX_FILE_CHARS + 1)
+    if len(text) > MAX_FILE_CHARS:
+        text = text[:MAX_FILE_CHARS] + "\n[... the rest of the file is cut off]"
+    return text
+
+
+def list_skills():
+    found = discover()
+    if not found:
+        return (f"No skills installed. Put skill folders (each with a SKILL.md) in "
+                f"{own_folder()}, or ask me to install one.")
+    return "Skills:\n" + "\n".join(f"- {s['name']}: {s['description'][:200]}"
+                                   for s in found.values())
+
+
+def install_skill(path):
+    """Copy a skill (its folder, or a .zip of it) from this PC into JARVIS's
+    skills folder, after asking the user."""
+    path = os.path.expandvars(os.path.expanduser(str(path).strip().strip('"')))
+    if not os.path.exists(path):
+        return f"Error: there's nothing at {path}."
+    unpacked = None
+    try:
+        if zipfile.is_zipfile(path):
+            unpacked = tempfile.mkdtemp(prefix="jarvis_skill_")
+            with zipfile.ZipFile(path) as z:
+                for member in z.namelist():         # refuse paths that escape the folder
+                    target = os.path.realpath(os.path.join(unpacked, member))
+                    if os.path.commonpath([os.path.realpath(unpacked), target]) != \
+                            os.path.realpath(unpacked):
+                        return "Error: that zip has unsafe file paths, so I didn't install it."
+                z.extractall(unpacked)
+            source = unpacked
+        else:
+            source = path if os.path.isdir(path) else os.path.dirname(path)
+        skill_files = list(_skill_files(source))
+        if not skill_files:
+            return "Error: there's no SKILL.md in it, so it isn't a skill."
+        if len(skill_files) > 1:
+            return ("Error: that holds several skills; install them one folder at a time: "
+                    + ", ".join(os.path.dirname(f) for f in skill_files[:5]))
+        folder = os.path.dirname(skill_files[0])
+        try:
+            header, _ = parse(skill_files[0])
+        except ValueError as error:
+            return f"Error: that skill can't be used: {error}."
+        name = str(header.get("name") or os.path.basename(folder)).strip()
+        if not NAME_RULE.match(name) or len(name) > 64:
+            name = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "skill"
+        target = os.path.join(own_folder(), name)
+        replacing = os.path.exists(target)
+        question = (f"Install the skill '{name}'? It says: {header['description'][:200]}"
+                    + (" It replaces the one you have with that name." if replacing else ""))
+        if confirm is None or not confirm(question):
+            return "Not installed: the user said no."
+        if replacing:
+            shutil.rmtree(target)
+        shutil.copytree(folder, target, ignore=shutil.ignore_patterns(*SKIP))
+        log.info("Skill installed: %s (from %s)", name, path)
+        return (f"Installed the skill '{name}'. It's available now: call use_skill "
+                f"with '{name}' when a request matches it.")
+    finally:
+        if unpacked:
+            shutil.rmtree(unpacked, ignore_errors=True)
+
+
+def open_skills_folder():
+    os.makedirs(own_folder(), exist_ok=True)
+    os.startfile(own_folder())
+    return f"Opened the skills folder ({own_folder()})."
+
+
+FUNCTIONS = {"use_skill": use_skill, "read_skill_file": read_skill_file,
+             "list_skills": list_skills, "install_skill": install_skill,
+             "open_skills_folder": open_skills_folder}
+
+
+def _tool(name, description, properties=None, required=()):
+    return {"type": "function", "function": {
+        "name": name, "description": description,
+        "parameters": {"type": "object", "properties": properties or {},
+                       "required": list(required)}}}
+
+
+TOOLS = [
+    _tool("use_skill", "Load one of your skills' full instructions (the SKILLS list "
+          "in your instructions). Call it before a task that matches a skill, then "
+          "follow what it says.",
+          {"name": {"type": "string", "description": "The skill's name"}}, ["name"]),
+    _tool("read_skill_file", "Read a file from inside a skill's folder (e.g. "
+          "references/GUIDE.md) when that skill's instructions say to.",
+          {"name": {"type": "string", "description": "The skill's name"},
+           "path": {"type": "string", "description": "The file, relative to the skill's folder"}},
+          ["name", "path"]),
+    _tool("list_skills", "List the skills you have installed."),
+    _tool("install_skill", "Install a skill from this PC: a folder with a SKILL.md, "
+          "or a .zip of one. Asks the user first.",
+          {"path": {"type": "string", "description": "The folder or .zip file"}}, ["path"]),
+    _tool("open_skills_folder", "Open the folder where your skills are kept, so the "
+          "user can add or remove skills by hand."),
+]

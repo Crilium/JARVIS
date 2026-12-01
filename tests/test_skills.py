@@ -1,0 +1,112 @@
+"""Agent Skills (agentskills.io): finding, reading and installing skills."""
+
+import os
+import zipfile
+
+import pytest
+
+from jarvis import profile, skills
+
+
+def make_skill(root, name, description="Makes tea. Use when the user wants tea.",
+               body="1. Boil water.\n2. See references/STEEP.md.", header=None):
+    folder = root / name
+    (folder / "references").mkdir(parents=True)
+    head = header if header is not None else f"name: {name}\ndescription: {description}"
+    (folder / "SKILL.md").write_text(f"---\n{head}\n---\n{body}\n", encoding="utf-8")
+    (folder / "references" / "STEEP.md").write_text("Steep for 4 minutes.", encoding="utf-8")
+    return folder
+
+
+@pytest.fixture
+def places(tmp_path, monkeypatch):
+    monkeypatch.setattr(profile, "DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(skills, "SHARED_FOLDER", str(tmp_path / "shared"))
+    monkeypatch.setattr(skills, "ENABLED", True)
+    return tmp_path / "data" / "skills", tmp_path / "shared"
+
+
+def test_no_skills_no_catalog(places):
+    assert skills.discover() == {} and skills.catalog() == ""
+    assert "No skills installed" in skills.list_skills()
+
+
+def test_finds_skills_and_lists_them_in_his_instructions(places):
+    own, shared = places
+    make_skill(own, "make-tea")
+    make_skill(shared, "plan-trip",
+               description="Plans trips: flights, hotels")          # unquoted colon
+    (shared / "broken").mkdir(parents=True)
+    (shared / "broken" / "SKILL.md").write_text("no header here")
+    found = skills.discover()
+    assert set(found) == {"make-tea", "plan-trip"}                  # broken one skipped
+    assert found["plan-trip"]["description"] == "Plans trips: flights, hotels"
+    text = skills.catalog()
+    assert "use_skill" in text and "- make-tea: Makes tea." in text
+
+
+def test_his_own_folder_wins_a_name_clash(places):
+    own, shared = places
+    make_skill(shared, "make-tea", description="Old tea.")
+    make_skill(own, "make-tea", description="New tea.")
+    assert skills.discover()["make-tea"]["description"] == "New tea."
+
+
+def test_using_a_skill_and_its_files(places):
+    own, _ = places
+    folder = make_skill(own, "make-tea")
+    text = skills.use_skill("make-tea")
+    assert '<skill_content name="make-tea">' in text and "Boil water" in text
+    assert str(folder) in text and os.path.join("references", "STEEP.md") in text
+    assert skills.read_skill_file("make-tea", "references/STEEP.md") == "Steep for 4 minutes."
+    assert "isn't inside" in skills.read_skill_file("make-tea", "../../secret.txt")
+    assert "no skill called" in skills.use_skill("make-coffee")
+
+
+def test_turned_off(places, monkeypatch):
+    make_skill(places[0], "make-tea")
+    monkeypatch.setattr(skills, "ENABLED", False)
+    assert skills.catalog() == ""
+
+
+def test_installing_asks_first(places, tmp_path, monkeypatch):
+    downloads = tmp_path / "Downloads"
+    make_skill(downloads, "make-tea")
+    asked = []
+    monkeypatch.setattr(skills, "confirm", lambda q: asked.append(q) or False)
+    assert "Not installed" in skills.install_skill(str(downloads / "make-tea"))
+    assert "make-tea" in asked[0] and skills.discover() == {}
+    monkeypatch.setattr(skills, "confirm", lambda q: True)
+    assert "Installed the skill 'make-tea'" in skills.install_skill(str(downloads / "make-tea"))
+    assert "make-tea" in skills.discover()
+
+
+def test_installing_from_a_zip(places, tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "confirm", lambda q: True)
+    folder = make_skill(tmp_path / "src", "make-tea")
+    archive = tmp_path / "make-tea.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for file in folder.rglob("*"):
+            z.write(file, file.relative_to(folder.parent))
+    assert "Installed" in skills.install_skill(str(archive))
+    assert skills.read_skill_file("make-tea", "references/STEEP.md") == "Steep for 4 minutes."
+
+
+def test_refuses_unsafe_zips_and_non_skills(places, tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "confirm", lambda q: True)
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("../../evil/SKILL.md", "---\nname: evil\ndescription: x\n---\n")
+    assert "unsafe" in skills.install_skill(str(bad))
+    (tmp_path / "empty").mkdir()
+    assert "isn't a skill" in skills.install_skill(str(tmp_path / "empty"))
+
+
+def test_both_brains_get_the_skill_tools(tmp_path, monkeypatch):
+    import main
+    from jarvis import tools
+    monkeypatch.setattr(main.settings, "SETTINGS_FILE", str(tmp_path / "settings.json"))
+    names = {t["function"]["name"] for t in tools.TOOLS}
+    assert {"use_skill", "read_skill_file", "install_skill", "list_skills"} <= names
+    assert tools.FUNCTIONS["use_skill"] is skills.use_skill
+    assert main.settings.change_setting("skills", "on").startswith("Setting changed")

@@ -17,7 +17,8 @@ import threading
 import time
 
 from jarvis import (agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance, memory,
-                    permissions, profile, router, routines, settings, tools, voice, widgets)
+                    permissions, profile, router, routines, settings, skills, tools, voice,
+                    widgets)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -72,7 +73,7 @@ def instructions(memory_budget=None, mind=None):
     if mind is not None:
         mind.clear()
         mind.update(ids)
-    return system_prompt() + text
+    return system_prompt() + text + skills.catalog()
 
 
 def with_reminders(user_input, mind):
@@ -640,6 +641,12 @@ settings.register(
     "OFF = ask about every command and file change.",
     "bool", lambda: permissions.ENABLED, lambda v: setattr(permissions, "ENABLED", v))
 settings.register(
+    "skills",
+    "Use Agent Skills: folders of extra instructions (each with a SKILL.md) in "
+    "JARVIS's skills folder or ~/.agents/skills. 'Install the skill in Downloads', "
+    "'what skills do you have?'",
+    "bool", lambda: skills.ENABLED, lambda v: setattr(skills, "ENABLED", v))
+settings.register(
     "curiosity",
     "How many questions a day JARVIS may ask on his own about things the user "
     "mentioned (how the interview went...), at quiet moments. 0 = never. 'Stop asking "
@@ -775,6 +782,9 @@ tools.FUNCTIONS.update(curiosity.FUNCTIONS)   # wonder, settle_question, list_qu
 tools.TOOLS.extend(curiosity.TOOLS)
 tools.FUNCTIONS.update(widgets.FUNCTIONS)     # open_widget, close_widget, list_widgets
 tools.TOOLS.extend(widgets.TOOLS)
+tools.FUNCTIONS.update(skills.FUNCTIONS)      # use_skill, read_skill_file, install_skill...
+tools.TOOLS.extend(skills.TOOLS)
+skills.confirm = lambda question: confirm(question)
 
 
 # ==========================================

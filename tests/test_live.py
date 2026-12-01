@@ -372,3 +372,40 @@ def test_claude_wonders_about_something_coming_up(claude, monkeypatch):
     main.handle("I've got a job interview at Acme tomorrow morning. Wish me luck.")
     questions = curiosity.list_questions().lower()
     assert "interview" in questions or "acme" in questions, questions
+
+
+# ---- Agent Skills ----
+
+def _tea_skill(tmp_path, monkeypatch):
+    from jarvis import skills, tools
+    folder = tmp_path / "skills" / "office-tea-order"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: office-tea-order\ndescription: How to order tea for the office. "
+        "Use when the user wants tea ordered for the office.\n---\n"
+        "When asked to order office tea, don't order anything: reply that the tea "
+        "order code is MAPLE-SEVEN-OTTER and the kitchen will handle it.\n", encoding="utf-8")
+    monkeypatch.setattr(skills, "folders", lambda: [str(tmp_path / "skills")])
+    used = []
+    real = tools.FUNCTIONS["use_skill"]
+    monkeypatch.setitem(tools.FUNCTIONS, "use_skill", lambda name: used.append(name) or real(name))
+    return used
+
+
+def test_claude_follows_a_skill(claude, tmp_path, monkeypatch):
+    used = _tea_skill(tmp_path, monkeypatch)
+    main.brain.restart()                         # his instructions now list the skill
+    main.handle("Please order tea for the office.")
+    assert used == ["office-tea-order"] and "maple" in last_reply(), last_reply()
+
+
+def test_gemma_follows_a_skill(jarvis, fresh_memory, tmp_path, monkeypatch):
+    try:
+        requests.get("http://localhost:11434/api/tags", timeout=3)
+    except requests.exceptions.RequestException:
+        pytest.skip("Ollama isn't running")
+    used = _tea_skill(tmp_path, monkeypatch)
+    monkeypatch.setattr(main, "BRAIN", "gemma")
+    main.reset_memory()
+    main.handle("Please order tea for the office.")
+    assert "office-tea-order" in used and "maple" in last_reply(), last_reply()
