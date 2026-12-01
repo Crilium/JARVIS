@@ -86,12 +86,82 @@ def _transcript_file():
     return None
 
 
+def voice_folder():
+    """Where imported voice files are kept (the recording and its words side by
+    side, with the same name, as Fish Speech needs)."""
+    return os.path.join(profile.DATA_DIR, "voice")
+
+
+def import_recording(path):
+    """Copy a chosen .wav into JARVIS's voice folder and use it as the voice
+    sample. Returns a short note for the user. Raises ValueError if unusable."""
+    import wave
+    try:
+        with wave.open(path) as w:
+            seconds = w.getnframes() / w.getframerate()
+    except (wave.Error, EOFError, OSError):
+        raise ValueError("That isn't a .wav recording JARVIS can read. In Sound "
+                         "Recorder, set the recording format to WAV and record again.")
+    os.makedirs(voice_folder(), exist_ok=True)
+    target = os.path.join(voice_folder(), "sample.wav")
+    if os.path.abspath(path) != os.path.abspath(target):
+        shutil.copyfile(path, target)
+    if seconds < 5:
+        note = f"Recording added ({seconds:.0f} s). It's short: 10 to 30 seconds copies the voice better."
+    elif seconds > 40:
+        note = f"Recording added ({seconds:.0f} s). It's long: 10 to 30 seconds works best."
+    else:
+        note = f"Recording added ({seconds:.0f} s)."
+    return target, note
+
+
+def import_words(path):
+    """Copy a chosen .txt (the words spoken in the recording) next to the
+    imported recording. Returns a short note. Raises ValueError if unusable."""
+    with open(path, "rb") as f:
+        raw = f.read(20000)
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):          # Notepad's "UTF-16"
+        text = raw.decode("utf-16", errors="replace")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", errors="replace")   # Notepad's "ANSI"
+    words = " ".join(text.split())
+    if not words:
+        raise ValueError("That text file is empty: it needs the words you said in the recording.")
+    if len(words) > 1500:
+        raise ValueError("That text file is too long for a 10 to 30 second recording. "
+                         "It should hold only the words you said.")
+    os.makedirs(voice_folder(), exist_ok=True)
+    base = os.path.join(voice_folder(), "sample")
+    if os.path.exists(base + ".lab"):
+        os.remove(base + ".lab")              # .lab would be read before .txt
+    with open(base + ".txt", "w", encoding="utf-8") as f:
+        f.write(words)
+    return f'Words added: "{words[:60]}{"..." if len(words) > 60 else ""}"'
+
+
+def sample_status():
+    """What the settings screen shows under the voice sample."""
+    recording = bool(VOICE_SAMPLE) and os.path.isfile(VOICE_SAMPLE)
+    words = recording and _transcript_file() is not None
+    if recording and words:
+        return "Voice sample ready: recording and words."
+    if recording:
+        return "Recording added. Now add the words you said (.txt)."
+    return "No voice sample yet. Add a .wav recording and a .txt of its words."
+
+
 def register_voice():
     """Copy the voice sample into Fish Speech's references folder (only when it
     changed), so the server encodes it once and reuses it."""
     folder = os.path.join(FOLDER, "references", REFERENCE_ID)
-    with open(VOICE_SAMPLE, "rb") as f:
-        digest = hashlib.sha1(f.read()).hexdigest()
+    digest = hashlib.sha1()
+    for path in (VOICE_SAMPLE, _transcript_file()):    # new words count as a change too
+        with open(path, "rb") as f:
+            digest.update(f.read())
+    digest = digest.hexdigest()
     stamp = os.path.join(folder, "sample.sha1")
     if os.path.exists(stamp) and open(stamp).read() == digest:
         return

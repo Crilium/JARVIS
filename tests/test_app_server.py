@@ -110,3 +110,28 @@ def test_mute(server):
     assert call(server, "mute", {"muted": True})[1] == {"muted": True} and voice.MUTED
     call(server, "mute", {"muted": False})
     assert not voice.MUTED
+
+
+def test_import_voice_files_through_the_file_picker(server, tmp_path, monkeypatch):
+    import wave
+    from webview.util import parse_file_type
+    from jarvis import fishspeech, settings
+    monkeypatch.setattr(profile, "DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(fishspeech, "VOICE_SAMPLE", "")
+    monkeypatch.setattr(settings, "save", lambda: None)
+    recording, words = tmp_path / "me.wav", tmp_path / "me words.txt"
+    with wave.open(str(recording), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes(b"\0\0" * 16000 * 12)
+    words.write_text("Good evening.")
+
+    class Window:                       # stands in for pywebview's window
+        def create_file_dialog(self, kind, file_types=()):
+            for f in file_types:
+                parse_file_type(f)      # pywebview's own check
+            return [str(recording if "wav" in file_types[0] else words)]
+    monkeypatch.setattr(server, "window", Window())
+    status, result = call(server, "import_voice_file", {"which": "wav"})
+    assert "12 s" in result["note"] and result["path"].endswith("sample.wav")
+    status, result = call(server, "import_voice_file", {"which": "txt"})
+    assert "ready" in result["status"], result

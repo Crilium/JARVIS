@@ -184,6 +184,46 @@ class AppServer:
         face.note("microphone off" if voice.MUTED else "microphone on")
         return {"muted": voice.MUTED}
 
+    def api_voice_sample_status(self, _):
+        from jarvis import fishspeech
+        return {"status": fishspeech.sample_status(), "path": fishspeech.VOICE_SAMPLE}
+
+    def api_import_voice_file(self, body):
+        """Choose the voice sample's recording (.wav) or its words (.txt) in a
+        Windows file dialog; both are copied into JARVIS's voice folder."""
+        from jarvis import fishspeech
+        wav = body.get("which") == "wav"
+        if not self.window:
+            return {"error": "Choosing files only works in JARVIS's own window."}
+        import webview
+        picked = self.window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            file_types=("Recordings (*.wav)" if wav else "Text files (*.txt;*.lab)",))
+        if not picked:
+            return {"cancelled": True, "status": fishspeech.sample_status(),
+                    "path": fishspeech.VOICE_SAMPLE}
+        path = picked[0] if isinstance(picked, (list, tuple)) else picked
+        try:
+            if wav:
+                target, note = fishspeech.import_recording(path)
+            else:
+                note = fishspeech.import_words(path)
+                current = fishspeech.VOICE_SAMPLE
+                target = os.path.join(fishspeech.voice_folder(), "sample.wav")
+                if current and os.path.isfile(current) and \
+                        os.path.abspath(current) != os.path.abspath(target):
+                    fishspeech.import_recording(current)  # keep the pair together
+                elif not os.path.isfile(target):
+                    target = None                         # no recording yet
+        except ValueError as error:
+            return {"error": str(error), "status": fishspeech.sample_status(),
+                    "path": fishspeech.VOICE_SAMPLE}
+        if target and fishspeech.VOICE_SAMPLE != target:
+            settings.change_setting("fish_voice_sample", target)
+        log.info("Voice sample: imported a %s", "recording" if wav else "transcript")
+        return {"note": note, "status": fishspeech.sample_status(),
+                "path": fishspeech.VOICE_SAMPLE}
+
     def api_memory_graph(self, _):
         """Every memory and link, once, for the constellation face (changes then
         arrive as "memory" events)."""

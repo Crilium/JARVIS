@@ -140,3 +140,39 @@ def test_switching_engine_setting(monkeypatch):
     assert stopped                                  # frees the graphics card
 
 
+def test_importing_the_recording_and_words(tmp_path, monkeypatch):
+    from jarvis import profile
+    monkeypatch.setattr(profile, "DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(fishspeech, "VOICE_SAMPLE", "")
+    assert "No voice sample" in fishspeech.sample_status()
+    recording = tmp_path / "Recording (3).wav"
+    with wave.open(str(recording), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes(b"\0\0" * 16000 * 15)
+    target, note = fishspeech.import_recording(str(recording))
+    assert "15 s" in note and target.endswith(os.path.join("voice", "sample.wav"))
+    monkeypatch.setattr(fishspeech, "VOICE_SAMPLE", target)
+    assert "Now add the words" in fishspeech.sample_status()
+    words = tmp_path / "words.txt"
+    words.write_bytes("Good evening.\r\nI've finished — sir.".encode("utf-16"))   # Notepad UTF-16
+    assert "Good evening. I've finished — sir." in fishspeech.import_words(str(words))
+    assert "ready" in fishspeech.sample_status()
+
+
+def test_rejects_files_that_wont_work(tmp_path):
+    bad = tmp_path / "song.wav"
+    bad.write_bytes(b"ID3 not a wave file")
+    with pytest.raises(ValueError, match="WAV"):
+        fishspeech.import_recording(str(bad))
+    empty = tmp_path / "empty.txt"
+    empty.write_text("  \n")
+    with pytest.raises(ValueError, match="empty"):
+        fishspeech.import_words(str(empty))
+
+
+def test_new_words_register_the_voice_again(fish, tmp_path):
+    fishspeech.register_voice()
+    (tmp_path / "butler.txt").write_text("Good morning, sir.")
+    fishspeech.register_voice()
+    lab = os.path.join(fishspeech.FOLDER, "references", fishspeech.REFERENCE_ID, "sample.lab")
+    assert open(lab).read() == "Good morning, sir."

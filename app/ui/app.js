@@ -245,5 +245,27 @@ function settingRow(s) {
     input.addEventListener("change", () => api("set_setting", { name: s.name, value: input.value }));
   }
   row.querySelector(".control").append(input);
+  if (s.name === "fish_voice_sample") row.append(voiceSampleBox(input));
   return row;
+}
+
+// Under the voice sample: buttons to import the recording and its words
+function voiceSampleBox(pathInput) {
+  const box = document.createElement("div");
+  box.className = "voice-files";
+  box.innerHTML = `<div class="row"><button type="button" data-which="wav">Import recording (.wav)</button>
+    <button type="button" data-which="txt">Import words (.txt)</button></div><p class="hint"></p>`;
+  const status = box.querySelector(".hint");
+  const show = (result) => {
+    status.classList.toggle("error", !!result.error);
+    status.textContent = [result.error || result.note, result.status].filter(Boolean).join(" ");
+    if (result.path !== undefined) pathInput.value = result.path;
+  };
+  api("voice_sample_status").then(show);
+  box.querySelectorAll("button").forEach((button) => button.addEventListener("click", async () => {
+    button.disabled = true;
+    try { show(await api("import_voice_file", { which: button.dataset.which })); }
+    finally { button.disabled = false; }
+  }));
+  return box;
 }
