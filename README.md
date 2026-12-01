@@ -1,29 +1,59 @@
 ﻿# J.A.R.V.I.S.
 
-A voice assistant for Windows.
+A voice assistant for Windows. Say "Jarvis" and talk to him: he answers out loud,
+remembers what you tell him, and can act on your PC (open apps, control music and
+volume, set timers, read the screen, work with files, email and calendar), asking
+before anything risky.
 
-## Starting him
+His thinking is done by Claude (through Claude Code). Gemma, running on your own PC,
+is an optional offline backup.
 
-Double-click **JARVIS** on your Desktop (or find it in the Start menu). His window
-opens and he greets you when he's ready. Say "Jarvis" or type in the box.
+> JARVIS is still in development. Expect rough edges.
 
-If the icon isn't there, make it once:
+## What you need
 
-```
-.venv\Scripts\python extras\make_shortcuts.py
-```
+- Windows 10 or 11 (64-bit)
+- A microphone and speakers
+- About 2 GB of free disk space
+- Internet, and one of:
+  - a **Claude API key** (pay per use, from [console.anthropic.com](https://console.anthropic.com); set a monthly spend limit there), or
+  - a **Claude subscription** with Claude Code signed in on this PC
+- Optional: [Ollama](https://ollama.com) for the offline Gemma brain and private mode
 
-Starting him while he's already open just brings his window back to the front.
+## Installing
 
-## Stopping him
+1. Download JARVIS (green **Code** button → **Download ZIP**, then unzip it), or
+   `git clone` it. Put it somewhere permanent, like `C:\JARVIS`.
+2. Double-click **`install.cmd`**.
 
-Close the window, or say "Jarvis, power down".
+The installer sets up Python 3.12 (offering to install it if missing), JARVIS's
+packages, his voice (about 350 MB), Claude Code if you want it, and a **JARVIS** icon
+on your Desktop and in the Start menu. Run it again any time to repair or update.
 
-## Settings
+## First start
 
-The gear button in his window. Or just ask him ("Jarvis, turn curiosity down").
-The first time he starts, a short setup asks your name, microphone and how he
-should think.
+Double-click **JARVIS** on your Desktop. A short setup asks your name, your
+microphone and how he should connect to Claude:
+
+- **API key:** paste your key when asked. It's stored in Windows Credential Manager,
+  never in a file. To change it later: `.venv\Scripts\python extras\set_api_key.py`
+- **Subscription:** uses Claude Code as signed in on this PC (run `claude` once in
+  a terminal to sign in).
+- **None:** Gemma does all the thinking (needs Ollama; setup can download the model).
+
+Then say "Jarvis" or type in the box. Starting him while he's open brings his window
+to the front.
+
+## Using him
+
+- **Stop:** close the window, or say "Jarvis, power down".
+- **Settings:** the gear button, or just ask ("Jarvis, turn curiosity down",
+  "talk a bit faster", "I have something private, don't use Claude").
+- **Safety:** he asks before running commands, changing or deleting files, sending
+  email, adding calendar events, or clicking buttons like send or buy. Details in
+  [SECURITY.md](SECURITY.md).
+- **Your data** (settings, memories, Google sign-in) lives in `%USERPROFILE%\.jarvis`,
+  not in the JARVIS folder. Logs are in `%USERPROFILE%\.jarvis\logs\jarvis.log`.
 
 ### Fish Speech voice (optional)
 
@@ -37,9 +67,22 @@ about 4.5 GB of free graphics memory; otherwise he speaks with Kokoro.
    in a `.txt` file of the same name next to it.
 3. Set `voice_engine` to `fish`. Kokoro speaks while Fish loads.
 
+## Uninstalling
+
+Delete the JARVIS folder, the JARVIS shortcuts on your Desktop and Start menu, and
+(to also remove your settings and memories) `%USERPROFILE%\.jarvis`.
+
 ## For developers
 
+- Install as above, then `.venv\Scripts\python -m pip install -r requirements-dev.txt`
 - Terminal version, no window: `.venv\Scripts\python main.py`
-- Tests: `.venv\Scripts\python -m pytest` (add `--live` for the ones that use real Claude)
-- Logs: `logs\jarvis.log` in his data folder
-- Safety rules: [SECURITY.md](SECURITY.md)
+- Window in your normal browser: `.venv\Scripts\python app.py --browser`
+- Tests: `.venv\Scripts\python -m pytest` (add `--live` for the ones that use real
+  Claude, Gemma and audio; they use a little of your Claude plan)
+- Lint: `.venv\Scripts\python -m pyflakes main.py app jarvis tests`
+- Architecture overview: [CLAUDE.md](CLAUDE.md). Safety design: [SECURITY.md](SECURITY.md)
+
+## License
+
+MIT, see [LICENSE](LICENSE). The orb animation (`orb/`) and three.js (`*/lib/`)
+keep their own MIT licenses, included next to them.
