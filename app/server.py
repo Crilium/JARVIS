@@ -187,6 +187,7 @@ class AppServer:
     def api_download_gemma(self, _):
         """Download the Gemma model through Ollama, reporting progress as events."""
         def pull():
+            self.core.BACKGROUND.add("downloading Gemma")   # so closing asks first
             try:
                 with requests.post("http://localhost:11434/api/pull", stream=True,
                                    timeout=None, json={"model": gemma.MODEL}) as r:
@@ -200,6 +201,8 @@ class AppServer:
             except Exception as error:
                 log.warning("Gemma download failed: %s", error)
                 self.send("download", {"status": f"error: {error}", "done": 0, "total": 0})
+            finally:
+                self.core.BACKGROUND.discard("downloading Gemma")
         threading.Thread(target=pull, name="gemma-download", daemon=True).start()
         return {"ok": True}
 

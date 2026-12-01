@@ -12,6 +12,7 @@ import atexit
 import json
 import queue
 import re
+import sys
 import threading
 import time
 
@@ -83,7 +84,7 @@ def with_reminders(user_input, mind):
 
 
 brain = agent.AgentBrain(lambda: instructions(None, claude_mind))        # the Claude agent keeps its own memory
-atexit.register(brain.stop)                   # close Claude when JARVIS exits
+# (shutdown(), further down, runs when JARVIS exits, however that happens)
 conversation = [{"role": "system", "content": ""}]   # Gemma's memory (filled on first use)
 
 
@@ -239,10 +240,12 @@ def ask_jarvis(user_input, uncertain=False, full_model=False):
     judges whether it was meant for him. full_model = skip model routing (routines,
     the interview). Returns a signal ("ignored", "go on") or None. If JARVIS
     borrowed the real mouse, he gives it back at the end."""
+    global BUSY_WITH
     tools.LAST_USER_TEXT = user_input
     face.state("thinking")
     note = MAYBE_NOT_FOR_YOU if uncertain else ""
     desktop.start_request()
+    BUSY_WITH = "working on a request"
     try:
         if use_agent():
             try:
@@ -252,6 +255,7 @@ def ask_jarvis(user_input, uncertain=False, full_model=False):
                 log.warning("Claude agent unavailable, using Gemma: %s", error)
         return ask_gemma(user_input, note)
     finally:
+        BUSY_WITH = None
         desktop.end_request()
 
 
@@ -843,10 +847,68 @@ POWERING_DOWN = False
 
 
 def power_down():
-    print("\nJARVIS: Powering down. Until next time.")
-    say("Powering down. Until next time, sir.")
+    """Close JARVIS by voice: check nothing important would be cut off, then say
+    goodbye (mentioning timers, which carry on next time). shutdown() does the rest."""
+    if BACKGROUND:
+        tasks = " and ".join(sorted(BACKGROUND))
+        if not confirm(f"I'm still {tasks}. Stop that and power down, sir?"):
+            say("Very good, I'll carry on.")
+            return "done"
+    goodbye = "Powering down. Until next time, sir."
+    timers = tools.running_timers()
+    if timers:
+        names = " and ".join(f"your {label}" for label, _ in timers[:2])
+        goodbye = (f"Powering down. {names[0].upper() + names[1:]} will carry on "
+                   "when I'm back. Until next time, sir.")
+    print(f"\nJARVIS: {profile.personalize(goodbye)}")
+    say(goodbye)
     logfile.log.info("Powered down by voice command")
     return "exit"
+
+
+# ==========================================
+# SHUTTING DOWN SAFELY (every way of closing ends here)
+# ==========================================
+
+BUSY_WITH = None      # what JARVIS is in the middle of, e.g. "working on a request"
+BACKGROUND = set()    # long jobs closing would cut off, e.g. {"downloading Gemma"}
+_shut_down = False
+
+
+def busy_reasons():
+    """What closing right now would interrupt (for a "close anyway?" question)."""
+    return ([BUSY_WITH] if BUSY_WITH else []) + sorted(BACKGROUND)
+
+
+def shutdown():
+    """Close everything in a safe order. Safe to call more than once; if anything
+    hangs, JARVIS quits anyway after a few seconds."""
+    global _shut_down
+    if _shut_down:
+        return
+    _shut_down = True
+    import logging
+    import os
+    watchdog = threading.Timer(6, lambda: os._exit(0))   # never get stuck half-closed
+    watchdog.daemon = True
+    watchdog.start()
+    busy = busy_reasons()
+    log.info("Shutting down%s", f" (interrupting: {', '.join(busy)})" if busy else "")
+    orb = sys.modules.get("orb")
+    for step in (desktop.end_request,          # hand back the mouse and window
+                 brain.stop,                   # Claude and any command it's running
+                 voice.shutdown,               # voice and hearing engines
+                 gemma.unload,                 # free the graphics card
+                 orb.stop if orb else None):   # the face
+        try:
+            if step:
+                step()
+        except Exception:
+            log.exception("Problem while shutting down")
+    logging.shutdown()
+
+
+atexit.register(shutdown)
 
 
 def power_down_jarvis():
@@ -938,7 +1000,6 @@ def start_orb():
         return
     try:
         url = orb.start(face, profile.DATA_DIR)
-        atexit.register(orb.stop)
         log.info("Orb running at %s", url)
     except Exception:
         log.exception("The orb couldn't start")
@@ -995,6 +1056,10 @@ def start_engines(ask_about_mic=True):
     for loader in loaders:
         loader.join()
     say("JARVIS online. How may I assist you, sir?")
+    finished = tools.resume_timers()     # timers carry on across restarts
+    if finished:
+        names = " and ".join(f"your {label}" for label in finished[:3])
+        say(f"While I was away, {names} finished, sir.")
     routines.start(events)   # morning briefing, email checks, meeting reminders...
 
 
@@ -1009,6 +1074,7 @@ def main():
     if INTERVIEW_AT_START:   # a new user asked to be interviewed during setup
         interview()
     listen_loop()
+    shutdown()
 
 
 def listen_loop():

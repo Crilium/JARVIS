@@ -387,7 +387,10 @@ class AgentBrain:
 
     def stop(self, keep_mcp=False):
         if self.running():
-            self.proc.kill()
+            # The whole tree: Claude Code AND any command it's running for us
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.proc = None
         if self.mcp and not keep_mcp:
             self.mcp.stop()

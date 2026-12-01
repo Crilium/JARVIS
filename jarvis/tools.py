@@ -20,6 +20,8 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+
+from . import profile
 from urllib.parse import quote_plus
 
 # main.py replaces these so tools can ask you "are you sure?" and speak alerts
@@ -45,22 +47,64 @@ def get_datetime():
 
 
 _timers = []
+_timers_lock = threading.Lock()
+TIMERS_FILE = profile.data_file("timers.json")   # timers survive restarts
+
+
+def _load_timers():
+    try:
+        with open(TIMERS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+def _save_timers(timers):
+    with open(TIMERS_FILE, "w", encoding="utf-8") as f:
+        json.dump(timers, f, indent=2)
+
+
+def _start_timer(timer):
+    """Ring when it's due; the timer is saved, so it survives JARVIS restarting."""
+    def ring():
+        with _timers_lock:
+            _save_timers([t for t in _load_timers() if t["id"] != timer["id"]])
+        NOTIFY(f"[warm] Sir, your {timer['label']} is done.")
+
+    thread = threading.Timer(max(0.0, timer["ends_at"] - time.time()), ring)
+    thread.daemon = True
+    thread.start()
+    _timers.append(thread)
 
 
 def set_timer(minutes, label="timer"):
     minutes = float(minutes)
     if minutes <= 0:
         return "The timer length must be more than zero."
-
-    def ring():
-        NOTIFY(f"[warm] Sir, your {label} is done.")
-
-    timer = threading.Timer(minutes * 60, ring)
-    timer.daemon = True
-    timer.start()
-    _timers.append(timer)
+    timer = {"id": f"{time.time():.6f}", "label": label, "ends_at": time.time() + minutes * 60}
+    with _timers_lock:
+        _save_timers(_load_timers() + [timer])
+    _start_timer(timer)
     nice = f"{minutes:g} minute" + ("" if minutes == 1 else "s")
     return f"Timer set: {label}, {nice}."
+
+
+def resume_timers():
+    """At startup: carry on with saved timers. Returns the labels of any that
+    finished while JARVIS was off."""
+    with _timers_lock:
+        timers, now = _load_timers(), time.time()
+        running = [t for t in timers if t["ends_at"] > now]
+        _save_timers(running)
+    for timer in running:
+        _start_timer(timer)
+    return [t["label"] for t in timers if t["ends_at"] <= now]
+
+
+def running_timers():
+    """[(label, minutes left)] for timers still counting down."""
+    return [(t["label"], max(1, round((t["ends_at"] - time.time()) / 60)))
+            for t in _load_timers() if t["ends_at"] > time.time()]
 
 
 # ==========================================

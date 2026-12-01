@@ -39,6 +39,9 @@ tools.OLLAMA_OPTIONS = OPTIONS
 tools.OLLAMA_KEEP_ALIVE = KEEP_ALIVE
 
 
+USED = False      # loaded into the graphics card this session (so unload it at the end)
+
+
 class GemmaError(Exception):
     """A short, speakable error."""
 
@@ -53,6 +56,8 @@ def tool_list():
 def preload(system_prompt):
     """Load Gemma and have him read his instructions once, so Ollama caches them
     (~5s) and the first question is quick."""
+    global USED
+    USED = True
     try:
         requests.post(API_URL, timeout=180, json={
             "model": MODEL, "stream": False, "think": THINKING,
@@ -67,6 +72,8 @@ def preload(system_prompt):
 def stream(messages, tool_calls):
     """Yield Gemma's reply piece by piece. PC actions he asks for are added to
     tool_calls. Raises GemmaError with a speakable message on failure."""
+    global USED
+    USED = True
     try:
         response = requests.post(API_URL, stream=True, timeout=120, json={
             "model": MODEL, "messages": messages, "stream": True, "think": THINKING,
@@ -103,3 +110,15 @@ def trim(conversation):
         del conversation[1]
         while len(conversation) > 2 and conversation[1]["role"] != "user":
             del conversation[1]
+
+
+def unload():
+    """Free the graphics card at shutdown (Ollama would otherwise keep Gemma
+    loaded for KEEP_ALIVE). Only if JARVIS loaded her this session."""
+    if not USED:
+        return
+    try:
+        requests.post(API_URL, timeout=5, json={"model": MODEL, "messages": [],
+                                                "keep_alive": 0})
+    except requests.exceptions.RequestException:
+        pass
