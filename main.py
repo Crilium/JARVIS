@@ -16,8 +16,8 @@ import sys
 import threading
 import time
 
-from jarvis import (agent, cloud, desktop, face, gemma, memory, permissions, profile, router,
-                    routines, settings, tools, voice)
+from jarvis import (agent, cloud, curiosity, desktop, face, gemma, memory, permissions,
+                    profile, router, routines, settings, tools, voice)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -613,6 +613,18 @@ settings.register(
     "OFF = ask about every command and file change.",
     "bool", lambda: permissions.ENABLED, lambda v: setattr(permissions, "ENABLED", v))
 settings.register(
+    "curiosity",
+    "How many questions a day JARVIS may ask on his own about things the user "
+    "mentioned (how the interview went...), at quiet moments. 0 = never. 'Stop asking "
+    "me things' -> 0.",
+    "number", lambda: curiosity.PER_DAY, lambda v: setattr(curiosity, "PER_DAY", int(v)),
+    low=0, high=2)
+settings.register(
+    "curiosity_quiet_hours",
+    "Hours when JARVIS never asks his own questions, as HH:MM-HH:MM (e.g. "
+    "21:30-09:00); empty = no quiet hours.",
+    "text", lambda: curiosity.QUIET_HOURS, lambda v: setattr(curiosity, "QUIET_HOURS", v))
+settings.register(
     "claude_effort",
     "How hard the Claude brain thinks: low (quickest replies), medium, or high "
     "(slower, more thorough). Changing it starts a fresh conversation.",
@@ -704,6 +716,8 @@ tools.FUNCTIONS.update(memory.FUNCTIONS)      # remember, recall, forget, link_m
 tools.TOOLS.extend(memory.TOOLS)
 tools.FUNCTIONS.update(routines.FUNCTIONS)    # list_routines, set_routine, remove_routine
 tools.TOOLS.extend(routines.TOOLS)
+tools.FUNCTIONS.update(curiosity.FUNCTIONS)   # wonder, settle_question, list_questions
+tools.TOOLS.extend(curiosity.TOOLS)
 
 
 # ==========================================
@@ -861,9 +875,49 @@ def run_event(event):
         _, name, task = event
         print(f"\n(Routine: {name})")
         logfile.log.info("Running routine %s", name)
+        if name == "morning briefing":
+            task += question_for("the morning briefing")
         return ask_jarvis(ROUTINE_NOTE.format(name=name, task=task),
                           full_model=True) or "done"
+    if kind == "curious":
+        asking = question_for("a quiet moment after a conversation")
+        if not asking:
+            return "quiet"                       # the moment passed
+        print("\n(Asking something I've been wondering about)")
+        return ask_jarvis(CURIOUS_NOTE + asking, full_model=True) or "done"
     return "quiet"
+
+
+CURIOUS_NOTE = ("(Nobody asked you anything: you're speaking up on your own. Open "
+                "softly, e.g. \"Sir, if I may...\", and keep it to the one question.)")
+
+
+def question_for(opening):
+    """A ripe question for this opening, as an addition to JARVIS's task, if now
+    is a good moment (curiosity.py). Marks it asked."""
+    ok, why = curiosity.may_ask_now(busy=False, events_waiting=False)
+    row = curiosity.ripe_question() if ok else None
+    if not row:
+        if why:
+            log.info("Not asking a question now: %s", why)
+        return ""
+    curiosity.mark_asked(row)
+    log.info("Asking question #%d in %s", row["id"], opening)
+    return (f" In {opening}, also ask this one question you've been wondering about "
+            f"(#{row['id']}), briefly and as an aside: \"{row['text']}\" If they say "
+            "not now, or to drop it, call settle_question accordingly; once they answer, "
+            "save what you learn with remember and settle it as answered.")
+
+
+def offer_question():
+    """Right after a finished conversation: if a question is ripe and nothing rules
+    it out, queue it (it then waits behind anything else JARVIS has to do)."""
+    ok, why = curiosity.may_ask_now(busy=BUSY_WITH is not None,
+                                    events_waiting=not events.empty())
+    if ok and curiosity.ripe_question():
+        events.put(("curious",))
+    elif not ok:
+        log.debug("No question now: %s", why)
 
 
 # ==========================================
@@ -1161,6 +1215,8 @@ def listen_loop():
                     return
                 if outcome == "ignored":
                     break
+            if source != "event":
+                offer_question()               # a quiet moment: anything he's wondering?
 
         except KeyboardInterrupt:
             print("\n\nJARVIS: Shutting down.")

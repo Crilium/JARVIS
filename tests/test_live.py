@@ -363,3 +363,12 @@ def test_implied_permission_makes_a_folder_without_asking(claude, tmp_path, monk
     assert target.is_dir() and not asked
     main.handle(f"Now delete the folder {target}.")
     assert target.is_dir() and asked
+
+
+def test_claude_wonders_about_something_coming_up(claude, monkeypatch):
+    """Mentioning an interview tomorrow: Claude saves a question to ask later."""
+    from jarvis import curiosity
+    monkeypatch.setattr(curiosity, "_ready", False)
+    main.handle("I've got a job interview at Acme tomorrow morning. Wish me luck.")
+    questions = curiosity.list_questions().lower()
+    assert "interview" in questions or "acme" in questions, questions
