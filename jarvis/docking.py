@@ -29,12 +29,15 @@ GWL_STYLE, GWLP_HWNDPARENT = -16, -8
 WS_CAPTION, WS_THICKFRAME = 0x00C00000, 0x00040000
 WS_MINIMIZE, WS_MAXIMIZE = 0x20000000, 0x01000000
 SWP_NOACTIVATE, SWP_NOZORDER, SWP_FRAMECHANGED, SWP_SHOWWINDOW = 0x10, 0x4, 0x20, 0x40
+SWP_ASYNCWINDOWPOS = 0x4000      # don't wait for the app to finish each move
+VK_LBUTTON = 0x01
 SW_RESTORE, SW_SHOWNOACTIVATE = 9, 4
 DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND = 33, 0, 1
 
 OWNER = None              # JARVIS's own window (app.py sets it when the window shows)
 _lock = threading.Lock()
 _docked = {}              # widget id -> {"hwnd", "style", "rect", "box"}
+_follow = None            # while a widget is dragged or resized: how the app follows the mouse
 _watcher = None
 
 
@@ -99,6 +102,8 @@ def dock(widget_id, hwnd):
         user32.SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~(WS_CAPTION | WS_THICKFRAME))
         user32.SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, OWNER)   # stays just above JARVIS
         _round_corners(hwnd, False)                               # square, like the widget
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER |
+                            SWP_FRAMECHANGED | 0x1 | 0x2)       # apply the new frame now
     _start_watcher()
     return None
 
@@ -110,21 +115,56 @@ def place(widget_id, box):
         d = _docked.get(widget_id)
         if d:
             d["box"] = box
-            _move(d)
+            if not (_follow and _follow["id"] == widget_id):
+                _move(d)
 
 
-def _move(d):
-    box = d["box"]
+def follow_mouse(widget_id, plan):
+    """The user started dragging or resizing an app widget. Rather than waiting for
+    the page to report every step (which lags), the app follows the mouse directly
+    until the button is let go. plan (page pixels): mode "move" or "resize"; the
+    widget body's box (x, y, w, h); the mouse position (mx, my); bounds for a move
+    (min_x, max_x, min_y, max_y, as the page keeps the widget on screen); minimum
+    size for a resize (min_w, min_h); and the page's pixel ratio (scale)."""
+    global _follow
+    with _lock:
+        if widget_id in _docked:
+            _follow = {"id": widget_id, **plan}
+
+
+def _origin():
+    origin = wintypes.POINT(0, 0)
+    user32.ClientToScreen(OWNER, ctypes.byref(origin))     # page's top-left on screen
+    return origin
+
+
+def _followed_box(d):
+    """Where the dragged widget's body is now, from the mouse."""
+    f, origin, cursor = _follow, _origin(), wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(cursor))
+    scale = f["scale"]
+    dx = (cursor.x - origin.x) / scale - f["mx"]
+    dy = (cursor.y - origin.y) / scale - f["my"]
+    x, y, w, h = f["x"], f["y"], f["w"], f["h"]
+    if f["mode"] == "move":
+        x = x + max(f["min_x"], min(dx, f["max_x"]))
+        y = y + max(f["min_y"], min(dy, f["max_y"]))
+    else:
+        w, h = max(f["min_w"], w + dx), max(f["min_h"], h + dy)
+    return (x, y, w, h, scale)
+
+
+def _move(d, box=None):
+    box = box or d["box"]
     if not box or not OWNER:
         return
     x, y, w, h, scale = box
-    origin = wintypes.POINT(0, 0)
-    user32.ClientToScreen(OWNER, ctypes.byref(origin))     # page's top-left on screen
+    origin = _origin()
     target = (origin.x + round(x * scale), origin.y + round(y * scale),
               max(1, round(w * scale)), max(1, round(h * scale)))
     if d.get("placed") != target:
-        user32.SetWindowPos(d["hwnd"], None, *target,
-                            SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW)
+        user32.SetWindowPos(d["hwnd"], None, *target, SWP_NOACTIVATE | SWP_NOZORDER |
+                            SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS)
         d["placed"] = target
 
 
@@ -162,16 +202,20 @@ def _start_watcher():
         return
 
     def watch():
+        global _follow
         from . import widgets
         while True:
-            time.sleep(0.03)
+            time.sleep(0.004 if _follow else 0.03)       # quick while being dragged
             with _lock:
                 if not _docked:
                     return
                 gone = [i for i, d in _docked.items() if not user32.IsWindow(d["hwnd"])]
-                for d in _docked.values():
+                if _follow and not user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000:
+                    _follow = None              # let go: the page's last report wins
+                for widget_id, d in _docked.items():
                     try:
-                        _move(d)
+                        following = _follow and _follow["id"] == widget_id
+                        _move(d, _followed_box(d) if following else None)
                     except Exception:
                         log.exception("Couldn't line up a docked app")
             for widget_id in gone:          # the app was closed: close its widget too

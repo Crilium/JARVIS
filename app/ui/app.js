@@ -122,8 +122,7 @@ else if (state.status === "ready") showStatus(LABELS[state.face] || LABELS.idle)
 function openSetup() {
   $("setup").classList.remove("hidden");
   $("s-claude-code").textContent = state.claude_code ? "Claude Code found." : "Claude Code isn't installed yet.";
-  $("s-ollama").textContent = { running: "Ollama is running.", installed: "Ollama is installed (start it to download Gemma).",
-                                missing: "Ollama isn't installed: get it from ollama.com." }[state.ollama];
+  $("s-ollama").textContent = ollamaText();
   showStep(0);
 }
 function hideSetupWhenStarted() { if (!$("setup").classList.contains("hidden") && step === 4) $("setup").classList.add("hidden"); }
@@ -180,19 +179,36 @@ async function loadMics() {
 
 const chosenBrain = () => document.querySelector("input[name=brain]:checked").value;
 document.querySelectorAll("input[name=brain]").forEach((r) => r.addEventListener("change", updateGemmaBox));
+const ollamaText = () => ({ running: "Ollama is running.", installed: "Ollama is installed (start it to download a model).",
+                            missing: "Ollama isn't installed: get it from ollama.com." }[state.ollama]);
+// The local model: any Ollama model; the ones already downloaded are suggested
+const chosenModel = () => $("s-model").value.trim();
+const haveModel = (m) => (state.local_models || []).some((n) => n === m || n === `${m}:latest`);
+$("s-model").addEventListener("input", updateGemmaBox);
 function updateGemmaBox() {
-  const wantsGemma = chosenBrain() === "gemma";
-  $("s-gemma-box").classList.toggle("hidden", !(wantsGemma && state.ollama === "running" && !state.gemma));
-  if (wantsGemma && state.gemma) $("s-ollama").textContent = "Gemma is ready.";
+  $("s-models").replaceChildren(...(state.local_models || []).map((n) => new Option(n)));
+  if (state.gemma_model && !$("s-model").dataset.touched) $("s-model").value = state.gemma_model;
+  $("s-model").dataset.touched = "1";
+  const model = chosenModel();
+  const wantsLocal = chosenBrain() === "gemma";
+  $("s-gemma-box").classList.toggle("hidden", !(wantsLocal && state.ollama === "running" && model && !haveModel(model)));
+  $("s-gemma-download").textContent = `Download ${model}`;
+  $("s-gemma-download").disabled = false;
+  $("s-ollama").textContent = wantsLocal && haveModel(model) ? `${model} is ready.` : ollamaText();
 }
 $("s-gemma-download").addEventListener("click", async () => {
   $("s-gemma-download").disabled = true;
-  await api("download_gemma");
+  const result = await api("download_gemma", { model: chosenModel() });
+  if (result.error) { $("s-gemma-status").textContent = result.error; $("s-gemma-download").disabled = false; }
 });
 function showDownload({ status: text, done, total }) {
   $("s-gemma-status").textContent = text;
   if (total) $("s-gemma-bar").style.width = `${Math.round((done / total) * 100)}%`;
-  if (text === "success") { state.gemma = true; $("s-gemma-status").textContent = "Gemma is ready."; }
+  if (text.startsWith("error")) $("s-gemma-download").disabled = false;
+  if (text === "success") {
+    state.local_models = [...(state.local_models || []), chosenModel()];
+    $("s-gemma-status").textContent = `${chosenModel()} is ready.`;
+  }
 }
 
 $("s-finish").addEventListener("click", async () => {
@@ -201,7 +217,7 @@ $("s-finish").addEventListener("click", async () => {
   const result = await api("setup", {
     name, call_me: call === "__name" ? name : call, hints: $("s-hints").value,
     mic: document.querySelector("input[name=mic]:checked")?.value || "",
-    brain: chosenBrain(), api_key: $("s-key").value.trim(),
+    brain: chosenBrain(), api_key: $("s-key").value.trim(), local_model: chosenModel(),
     interview: $("s-interview").checked,
   });
   if (result.error) { $("s-finish-error").textContent = result.error; return; }

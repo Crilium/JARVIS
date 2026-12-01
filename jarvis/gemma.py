@@ -40,6 +40,17 @@ tools.OLLAMA_OPTIONS = OPTIONS
 tools.OLLAMA_KEEP_ALIVE = KEEP_ALIVE
 
 
+def set_model(name):
+    """Use another Ollama model (setting local_model), e.g. a bigger one for a bigger
+    graphics card. It must support tools; one that sees images also reads the screen."""
+    global MODEL
+    name = str(name).strip()
+    if not name or name == MODEL:
+        return
+    unload()                       # free the card from the old one
+    MODEL = tools.VISION_MODEL = name
+
+
 USED = False      # loaded into the graphics card this session (so unload it at the end)
 
 

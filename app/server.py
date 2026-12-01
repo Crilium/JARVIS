@@ -16,6 +16,7 @@ DNS-rebinding trick.
 import json
 import os
 import queue
+import re
 import secrets
 import shutil
 import threading
@@ -28,6 +29,12 @@ from jarvis.log import log
 
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
 ORB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "orb")
+
+
+def _model_name(text):
+    """An Ollama model name like 'gemma4:12b' or 'user/model:tag', or "" if it isn't one."""
+    name = str(text).strip()
+    return name if re.fullmatch(r"[A-Za-z0-9][\w.\-/]*(:[\w.\-]+)?", name) and len(name) <= 80 else ""
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css",
          ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
 
@@ -108,12 +115,12 @@ class AppServer:
             tags = requests.get("http://localhost:11434/api/tags", timeout=2).json()
             names = [m["name"] for m in tags.get("models", [])]
             return {"ollama": "running", "gemma": gemma.MODEL in names,
-                    "gemma_model": gemma.MODEL}
+                    "gemma_model": gemma.MODEL, "local_models": names}
         except requests.exceptions.RequestException:
             installed = shutil.which("ollama") or os.path.exists(os.path.expandvars(
                 r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe"))
             return {"ollama": "installed" if installed else "missing", "gemma": False,
-                    "gemma_model": gemma.MODEL}
+                    "gemma_model": gemma.MODEL, "local_models": []}
 
     def api_mics(self, _):
         saved = voice._saved_mic()
@@ -153,6 +160,11 @@ class AppServer:
         cloud.CONNECTION = {"api_key": "api_key", "subscription": "subscription"}.get(
             choice, "none")
         self.core.BRAIN = "gemma" if choice == "gemma" else "claude"
+        if body.get("local_model"):
+            model = _model_name(body["local_model"])
+            if not model:
+                return {"error": "That isn't an Ollama model name (e.g. gemma4:12b)."}
+            gemma.set_model(model)
         self.core.INTERVIEW_AT_START = bool(body.get("interview"))
         settings.save()
         log.info("Setup finished in the app window (brain: %s)", choice)
@@ -261,6 +273,19 @@ class AppServer:
         widgets.place_app(str(body.get("id", "")), box)
         return {"ok": True}
 
+    def api_app_follow(self, body):
+        """A drag or resize of an app widget started: the app follows the mouse."""
+        from jarvis import docking
+        try:
+            plan = {k: float(body[k]) for k in ("x", "y", "w", "h", "mx", "my", "scale",
+                                                "min_x", "max_x", "min_y", "max_y",
+                                                "min_w", "min_h")}
+        except (KeyError, TypeError, ValueError):
+            return {"error": "Bad plan."}
+        plan["mode"] = "resize" if body.get("mode") == "resize" else "move"
+        docking.follow_mouse(str(body.get("id", "")), plan)
+        return {"ok": True}
+
     def api_system(self, _):
         import psutil
         battery = psutil.sensors_battery()
@@ -302,16 +327,22 @@ class AppServer:
         from jarvis import memory
         return memory.graph()
 
-    def api_download_gemma(self, _):
-        """Download the Gemma model through Ollama, reporting progress as events."""
+    def api_download_gemma(self, body):
+        """Download the chosen local model through Ollama, reporting progress as events."""
+        model = _model_name(body.get("model") or gemma.MODEL)
+        if not model:
+            return {"error": "That isn't an Ollama model name (e.g. gemma4:12b)."}
+
         def pull():
             self.core.BACKGROUND.add("downloading Gemma")   # so closing asks first
             try:
                 with requests.post("http://localhost:11434/api/pull", stream=True,
-                                   timeout=None, json={"model": gemma.MODEL}) as r:
+                                   timeout=None, json={"model": model}) as r:
                     for line in r.iter_lines():
                         if line:
                             step = json.loads(line)
+                            if step.get("error"):         # e.g. no such model
+                                raise RuntimeError(step["error"])
                             self.send("download", {"status": step.get("status", ""),
                                                    "done": step.get("completed", 0),
                                                    "total": step.get("total", 0)})

@@ -39,7 +39,9 @@ microphone and how he should connect to Claude:
   never in a file. To change it later: `.venv\Scripts\python extras\set_api_key.py`
 - **Subscription:** uses Claude Code as signed in on this PC (run `claude` once in
   a terminal to sign in).
-- **None:** Gemma does all the thinking (needs Ollama; setup can download the model).
+- **Local model:** any Ollama model that supports tools does all the thinking, on
+  your PC. `gemma4:12b` suits most graphics cards; pick a bigger one if yours can
+  take it. Setup can download it. Change it later with the `local_model` setting.
 
 Then say "Jarvis" or type in the box. Starting him while he's open brings his window
 to the front.

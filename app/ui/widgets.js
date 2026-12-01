@@ -64,9 +64,25 @@ export function initWidgets(api) {
     el.style.zIndex = ++top;
   }
 
+  // An app widget's real window follows the mouse itself while the widget is
+  // dragged or resized (jarvis/docking.py), instead of trailing behind the page.
+  function appFollows(el, id, event, mode) {
+    const slot = el.querySelector(".w-app-slot");
+    if (!slot) return;
+    const r = slot.getBoundingClientRect();
+    api("app_follow", {
+      id, mode, x: r.left, y: r.top, w: r.width, h: r.height,
+      mx: event.clientX, my: event.clientY, scale: devicePixelRatio,
+      min_x: -el.offsetLeft, max_x: innerWidth - 60 - el.offsetLeft,
+      min_y: -el.offsetTop, max_y: innerHeight - 40 - el.offsetTop,
+      min_w: 200 - (el.offsetWidth - r.width), min_h: 110 - (el.offsetHeight - r.height),
+    });
+  }
+
   function makeDraggable(el, handle, id) {
     handle.addEventListener("pointerdown", (event) => {
       if (event.target.closest("button")) return;
+      appFollows(el, id, event, "move");
       const dx = event.clientX - el.offsetLeft, dy = event.clientY - el.offsetTop;
       handle.setPointerCapture(event.pointerId);
       const move = (e) => {
@@ -82,7 +98,11 @@ export function initWidgets(api) {
       handle.addEventListener("pointermove", move);
       handle.addEventListener("pointerup", up);
     });
-    el.addEventListener("pointerdown", () => bringToFront(el));
+    el.addEventListener("pointerdown", (event) => {
+      bringToFront(el);
+      const r = el.getBoundingClientRect();     // the resize grip, bottom-right
+      if (event.clientX > r.right - 18 && event.clientY > r.bottom - 18) appFollows(el, id, event, "resize");
+    });
     // Save the size after the user resizes it from the corner
     let timer;
     new ResizeObserver(() => {

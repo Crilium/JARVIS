@@ -593,6 +593,12 @@ def _set_connection(value):
 
 
 settings.register(
+    "local_model",
+    "Which Ollama model JARVIS thinks with on this PC (offline, private mode, or when "
+    "Claude isn't used), e.g. gemma4:12b. Bigger models are smarter but need a bigger "
+    "graphics card; it must support tools, and one that sees images also reads the screen.",
+    "text", lambda: gemma.MODEL, gemma.set_model)
+settings.register(
     "model_routing",
     "Send simple messages (chat, quick facts, basic PC commands) to the fast Claude "
     "Haiku model and complex ones (coding, research, writing, multi-step tasks) to the "
