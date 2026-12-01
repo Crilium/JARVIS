@@ -7,11 +7,19 @@ minimised and never covers other programs), and keeps it lined up exactly with t
 widget's body while you drag or resize the widget, or move his window. Closing the
 widget gives the app back its frame and its old place on screen; the app stays open.
 
+While you drag or resize the widget, the real app is swapped for a picture of it
+inside the widget (hold / hide), so the frame and the app move as one piece; the
+web page and Windows draw at slightly different moments, so two separate things
+can never stay perfectly together. When you let go the app is put in its new place
+and shown again.
+
 Windows only. With no JARVIS window (terminal mode, or --browser testing) docking
 isn't possible and dock() says so.
 """
 
+import base64
 import ctypes
+import io
 import threading
 import time
 from ctypes import wintypes
@@ -31,7 +39,8 @@ WS_MINIMIZE, WS_MAXIMIZE = 0x20000000, 0x01000000
 SWP_NOACTIVATE, SWP_NOZORDER, SWP_FRAMECHANGED, SWP_SHOWWINDOW = 0x10, 0x4, 0x20, 0x40
 SWP_ASYNCWINDOWPOS = 0x4000      # don't wait for the app to finish each move
 VK_LBUTTON = 0x01
-SW_RESTORE, SW_SHOWNOACTIVATE = 9, 4
+SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE = 0, 9, 4
+REVEAL_DELAY = 0.15       # after letting go, wait for the page's final box
 DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND = 33, 0, 1
 
 OWNER = None              # JARVIS's own window (app.py sets it when the window shows)
@@ -132,6 +141,40 @@ def follow_mouse(widget_id, plan):
             _follow = {"id": widget_id, **plan}
 
 
+def hold(widget_id):
+    """A picture of the docked app (a JPEG data URL), for the page to show in the
+    widget while it's dragged. The app keeps following the mouse until hide()."""
+    from . import desktop
+    with _lock:
+        d = _docked.get(widget_id)
+    if not d or not user32.IsWindow(d["hwnd"]):
+        return None
+    image, _ = desktop._capture(d["hwnd"])
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def hide(widget_id):
+    """The page is showing the picture now: hide the real app until the drag ends."""
+    with _lock:
+        d = _docked.get(widget_id)
+        if d and not d.get("hidden"):
+            d["hidden"], d["let_go"] = True, None
+            user32.ShowWindow(d["hwnd"], SW_HIDE)
+    _start_watcher()
+
+
+def _reveal(widget_id, d):
+    """Put the app in its final place and show it again (called with _lock held)."""
+    from . import widgets
+    d["hidden"] = False
+    d.pop("placed", None)
+    _move(d)
+    user32.ShowWindow(d["hwnd"], SW_SHOWNOACTIVATE)
+    widgets.app_shown(widget_id)
+
+
 def _origin():
     origin = wintypes.POINT(0, 0)
     user32.ClientToScreen(OWNER, ctypes.byref(origin))     # page's top-left on screen
@@ -156,7 +199,7 @@ def _followed_box(d):
 
 def _move(d, box=None):
     box = box or d["box"]
-    if not box or not OWNER:
+    if not box or not OWNER or d.get("hidden"):
         return
     x, y, w, h, scale = box
     origin = _origin()
@@ -177,6 +220,7 @@ def undock(widget_id):
     hwnd = d["hwnd"]
     if not user32.IsWindow(hwnd):
         return
+    user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)       # in case it was mid-drag
     user32.SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0)
     user32.SetWindowLongPtrW(hwnd, GWL_STYLE, d["style"] & ~(WS_MINIMIZE | WS_MAXIMIZE))
     _round_corners(hwnd, True)
@@ -210,8 +254,14 @@ def _start_watcher():
                 if not _docked:
                     return
                 gone = [i for i, d in _docked.items() if not user32.IsWindow(d["hwnd"])]
-                if _follow and not user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000:
+                button_down = user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000
+                if _follow and not button_down:
                     _follow = None              # let go: the page's last report wins
+                for widget_id, d in _docked.items():
+                    if d.get("hidden") and not button_down:
+                        d["let_go"] = d.get("let_go") or time.time()
+                        if time.time() - d["let_go"] > REVEAL_DELAY:
+                            _reveal(widget_id, d)
                 for widget_id, d in _docked.items():
                     try:
                         following = _follow and _follow["id"] == widget_id

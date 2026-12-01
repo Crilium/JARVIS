@@ -286,6 +286,16 @@ class AppServer:
         docking.follow_mouse(str(body.get("id", "")), plan)
         return {"ok": True}
 
+    def api_app_hold(self, body):
+        """A picture of a docked app, to show while its widget is dragged."""
+        from jarvis import docking
+        return {"image": docking.hold(str(body.get("id", "")))}
+
+    def api_app_hide(self, body):
+        from jarvis import docking
+        docking.hide(str(body.get("id", "")))
+        return {"ok": True}
+
     def api_system(self, _):
         import psutil
         battery = psutil.sensors_battery()

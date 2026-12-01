@@ -232,7 +232,8 @@ body.face-corner #orb { transform: translate(-2vw, -9vh) scale(.2); pointer-even
 /* app widgets: the real app window covers the slot */
 .w-body.w-app { padding: 3px 4px 16px; }   /* room below the app for the resize grip */
 .w-app-slot { height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 12px;
-  letter-spacing: .2em; text-transform: uppercase; background: rgba(3,8,14,.6); }
+  letter-spacing: .2em; text-transform: uppercase; background: rgba(3,8,14,.6) no-repeat 0 0 / 100% 100%; }
+.w-app-slot.held { color: transparent; }   /* showing the app's picture while dragged */
 header { z-index: 5; }
 #hud-clock { align-self: center; font-size: 13px; color: var(--muted); letter-spacing: .1em; margin-right: 6px; }
 

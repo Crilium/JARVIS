@@ -77,15 +77,28 @@ export function initWidgets(api) {
       min_y: -el.offsetTop, max_y: innerHeight - 40 - el.offsetTop,
       min_w: 200 - (el.offsetWidth - r.width), min_h: 110 - (el.offsetHeight - r.height),
     });
+    // Swap the app for a picture of it while dragging, so frame and app move as one
+    api("app_hold", { id }).then(({ image }) => {
+      if (!image) return;
+      slot.style.backgroundImage = `url(${image})`;
+      slot.classList.add("held");
+      requestAnimationFrame(() => requestAnimationFrame(() => api("app_hide", { id })));
+    });
+  }
+  function appBack(id) {          // the real app is showing again: drop the picture
+    const slot = open.get(id)?.el.querySelector(".w-app-slot");
+    if (slot) setTimeout(() => { slot.classList.remove("held"); slot.style.backgroundImage = ""; }, 80);
   }
 
   function makeDraggable(el, handle, id) {
     handle.addEventListener("pointerdown", (event) => {
       if (event.target.closest("button")) return;
-      appFollows(el, id, event, "move");
       const dx = event.clientX - el.offsetLeft, dy = event.clientY - el.offsetTop;
       handle.setPointerCapture(event.pointerId);
+      let started = false;
       const move = (e) => {
+        if (!started && Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) < 3) return;
+        if (!started) { started = true; appFollows(el, id, event, "move"); }   // a real drag
         el.style.left = `${Math.max(0, Math.min(e.clientX - dx, innerWidth - 60))}px`;
         el.style.top = `${Math.max(0, Math.min(e.clientY - dy, innerHeight - 40))}px`;
         el.dispatchEvent(new Event("moved"));
@@ -160,6 +173,7 @@ export function initWidgets(api) {
     handle(value) {
       if (value.action === "open") openWidget(value);
       else if (value.action === "close") closeWidget(value.id);
+      else if (value.action === "app_shown") appBack(value.id);
     },
   };
 }

@@ -95,6 +95,11 @@ def place_app(widget_id, box):
     docking.place(widget_id, box)
 
 
+def app_shown(widget_id):
+    """A dragged app is back in its widget: the page can drop its picture."""
+    face._send("widget", {"action": "app_shown", "id": widget_id})
+
+
 def close(widget_id="all"):
     """Close one widget, or "all" of them. App widgets give the app back its own
     window (the app keeps running)."""
