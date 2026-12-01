@@ -68,8 +68,8 @@ const LINK_FRAGMENT = `
   void main() { gl_FragColor = vec4(0.49, 0.77, 0.96, vAlpha); }`;
 
 export function createConstellation(canvas, { loadGraph, label }) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-  renderer.setClearColor(0x050508, 1);
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setClearColor(0x000000, 0);   // see-through: the HUD grid shows behind
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
   camera.position.set(0, 3.2, 15);

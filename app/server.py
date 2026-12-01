@@ -87,6 +87,8 @@ class AppServer:
                 return
             self.set_status("powered down")
             if self.window:                       # he was told to power down
+                from jarvis import docking
+                docking.undock_all()              # apps get their own windows back first
                 self.window.destroy()
         threading.Thread(target=run, name="jarvis", daemon=True).start()
 
@@ -248,6 +250,16 @@ class AppServer:
     def api_widget_close(self, body):
         from jarvis import widgets
         return {"result": widgets.close(str(body.get("id", "")))}
+
+    def api_app_rect(self, body):
+        """Where an app widget's body is on the page, so the docked app follows it."""
+        from jarvis import widgets
+        try:
+            box = tuple(float(body[k]) for k in ("x", "y", "w", "h", "scale"))
+        except (KeyError, TypeError, ValueError):
+            return {"error": "Bad box."}
+        widgets.place_app(str(body.get("id", "")), box)
+        return {"ok": True}
 
     def api_system(self, _):
         import psutil

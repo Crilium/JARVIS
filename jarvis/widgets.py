@@ -16,6 +16,9 @@ text, a list, or label/value rows:
     widgets.show("downloads", "Downloads", items=["film.mp4  80%", "song.mp3  done"])
     widgets.close("downloads")
 
+Real apps can be put in a widget too ("show Chrome in a widget"): see
+docking.py. The app window itself is laid over the widget's body.
+
 The page only ever shows this content as plain text, never as web code, so a panel
 can't run anything even if its words came from a web page or an email.
 """
@@ -59,13 +62,52 @@ def show(widget_id, title=None, text="", items=None, rows=None):
     return f"Opened the {data['title']} widget."
 
 
+def show_app(name):
+    """Open an app (if it isn't already) and show its window inside a widget."""
+    from . import docking, tools
+    name = _clean(name, 60).strip()
+    if not docking.OWNER:
+        return "Apps can only be shown in widgets in JARVIS's own window."
+    widget_id = "app_" + "".join(c for c in name.lower() if c.isalnum())[:30]
+    match = tools._find_app(name)
+    words = [match, name] if match else [name]
+    hwnd = docking.find_window(words, timeout=0)
+    if not hwnd:
+        opened = tools.open_app(name)
+        if opened.startswith("I couldn't"):
+            return opened
+        hwnd = docking.find_window(words, timeout=15)
+    if not hwnd:
+        return f"{match or name} didn't open a window I could find."
+    problem = docking.dock(widget_id, hwnd)
+    if problem:
+        return problem
+    data = {"id": widget_id, "kind": "app", "title": _clean(match or name, 60)}
+    with _lock:
+        _open[widget_id] = data
+    face._send("widget", {"action": "open", **data})
+    return f"{data['title']} is on screen in a widget."
+
+
+def place_app(widget_id, box):
+    """The page tells us where an app widget's body is, so the app follows it."""
+    from . import docking
+    docking.place(widget_id, box)
+
+
 def close(widget_id="all"):
-    """Close one widget, or "all" of them."""
+    """Close one widget, or "all" of them. App widgets give the app back its own
+    window (the app keeps running)."""
     widget_id = _clean(widget_id, 40).strip().lower().replace(" ", "_")
     with _lock:
         ids = list(_open) if widget_id == "all" else [widget_id] if widget_id in _open else []
+        apps = [i for i in ids if _open[i]["kind"] == "app"]
         for i in ids:
             _open.pop(i, None)
+    if apps:
+        from . import docking
+        for i in apps:
+            docking.undock(i)
     for i in ids:
         face._send("widget", {"action": "close", "id": i})
     if not ids:
@@ -90,6 +132,10 @@ def open_widget(name, title=None, text="", items=None):
     return show(name, title, text, items)
 
 
+def show_app_in_widget(app):
+    return show_app(app)
+
+
 def close_widget(name="all"):
     return close(name)
 
@@ -99,7 +145,8 @@ def list_widgets():
     return f"Built-in widgets: {', '.join(BUILT_IN)}. Open now: {shown}."
 
 
-FUNCTIONS = {f.__name__: f for f in (open_widget, close_widget, list_widgets)}
+FUNCTIONS = {f.__name__: f for f in (open_widget, close_widget, list_widgets,
+                                         show_app_in_widget)}
 
 TOOLS = [
     {"type": "function", "function": {
@@ -119,6 +166,17 @@ TOOLS = [
             "items": {"type": "array", "items": {"type": "string"},
                       "description": "Custom panels only: a list of lines"}},
             "required": ["name"]}}},
+    {"type": "function", "function": {
+        "name": "show_app_in_widget",
+        "description": "Show a real app (Chrome, Discord, SolidCraft, Spotify, Notepad...) "
+                       "INSIDE a widget in JARVIS's window, opening it first if needed. Use "
+                       "when the user asks to open/show/put an app in a widget, on the HUD, "
+                       "or 'in here'. Plain 'open Chrome' still uses open_app. close_widget "
+                       "with the widget's name (e.g. 'app_chrome') gives the app back its "
+                       "own window; the app stays open.",
+        "parameters": {"type": "object", "properties": {
+            "app": {"type": "string", "description": "App name, e.g. 'Chrome', 'Discord'"}},
+            "required": ["app"]}}},
     {"type": "function", "function": {
         "name": "close_widget",
         "description": "Close a widget panel in the app window, or 'all' to clear the screen.",

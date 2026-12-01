@@ -20,7 +20,7 @@ import sys
 import webbrowser
 
 import main
-from jarvis import instance
+from jarvis import docking, instance
 from app.server import AppServer
 from jarvis.log import log
 
@@ -95,6 +95,7 @@ def run():
         "JARVIS", url, width=WINDOW_SIZE[0], height=WINDOW_SIZE[1], min_size=(720, 560),
         background_color="#050508", text_select=True)
     server.window.events.shown += lambda: style_title_bar(server.window)
+    server.window.events.shown += lambda: docking.set_owner(server.window.native.Handle.ToInt64())
     server.window.events.closing += lambda: confirm_close(server.window)
     webview.start(gui="edgechromium")  # returns when the window closes
 
@@ -103,10 +104,11 @@ def confirm_close(window):
     """Closing the window while JARVIS is busy asks first. Returning False keeps
     the window open."""
     busy = main.busy_reasons()
-    if not busy:
-        return True
-    return window.create_confirmation_dialog(
-        "Close JARVIS?", f"JARVIS is still {' and '.join(busy)}. Close anyway?")
+    if busy and not window.create_confirmation_dialog(
+            "Close JARVIS?", f"JARVIS is still {' and '.join(busy)}. Close anyway?"):
+        return False
+    docking.undock_all()       # apps shown in widgets get their own windows back
+    return True
 
 
 if __name__ == "__main__":
@@ -122,6 +124,7 @@ if __name__ == "__main__":
         run()
     finally:
         try:
+            docking.undock_all()       # even after an error, never strand an app frameless
             main.shutdown()            # closes everything in a safe order
         finally:
             os._exit(0)                # also ends JARVIS's background threads

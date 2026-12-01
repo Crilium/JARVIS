@@ -152,14 +152,14 @@ button.primary:hover { background: var(--accent-strong); }
 
 /* ---------- HUD backdrop ---------- */
 .mono { font-family: "Cascadia Mono", Consolas, monospace; }
-#grid {   /* drawn over the face (which paints its own black background) */
-  position: fixed; inset: 0; z-index: 2; pointer-events: none;
+#grid {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
   background:
     linear-gradient(rgba(76,168,232,.09) 1px, transparent 1px) 0 0 / 160px 160px,
     linear-gradient(90deg, rgba(76,168,232,.09) 1px, transparent 1px) 0 0 / 160px 160px,
     linear-gradient(rgba(76,168,232,.035) 1px, transparent 1px) 0 0 / 32px 32px,
     linear-gradient(90deg, rgba(76,168,232,.035) 1px, transparent 1px) 0 0 / 32px 32px,
-    radial-gradient(ellipse at 50% 40%, rgba(30,80,140,.22) 0%, transparent 70%);
+    radial-gradient(ellipse at 50% 40%, #0b1d33 0%, #040a14 75%);
 }
 #grid::after {   /* darken the edges */
   content: ""; position: absolute; inset: 0;
@@ -172,7 +172,13 @@ button.primary:hover { background: var(--accent-strong); }
   clip-path: polygon(0 0, 100% 0, 92% 100%, 8% 100%);
   background: linear-gradient(rgba(76,168,232,.18), transparent);
 }
-#orb { z-index: 1; }
+#orb { z-index: 1; transform-origin: 100% 100%; transition: transform .9s cubic-bezier(.6,0,.2,1); }
+body.face-corner #orb { transform: translate(-2vw, -9vh) scale(.2); pointer-events: none; }
+
+/* app widgets: the real app window covers the slot */
+.w-body.w-app { padding: 3px 4px 6px; }
+.w-app-slot { height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 12px;
+  letter-spacing: .2em; text-transform: uppercase; background: rgba(3,8,14,.6); }
 header { z-index: 5; }
 #hud-clock { align-self: center; font-size: 13px; color: var(--muted); letter-spacing: .1em; margin-right: 6px; }
 

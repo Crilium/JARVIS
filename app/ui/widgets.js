@@ -21,6 +21,7 @@ const SPOTS = {
   media:  { x: 0.40, y: 0.66, w: 280, h: 140 },
   notes:  { x: 0.30, y: 0.14, w: 320, h: 300 },
   host:   { x: 0.36, y: 0.20, w: 340, h: 260 },
+  app:    { x: 0.22, y: 0.10, w: 900, h: 600 },
 };
 
 export function initWidgets(api) {
@@ -45,7 +46,7 @@ export function initWidgets(api) {
   function place(el, id, kind) {
     const saved = JSON.parse(localStorage.getItem(`widget:${id}`) || "null");
     const spot = SPOTS[kind] || SPOTS.host;
-    const offset = kind === "host" ? (open.size % 5) * 28 : 0;
+    const offset = kind === "host" || kind === "app" ? (open.size % 5) * 28 : 0;
     const W = Math.max(innerWidth, 720), H = Math.max(innerHeight, 560);   // 0 while hidden
     const box = saved || { x: spot.x * W + offset, y: spot.y * H + offset, w: spot.w, h: spot.h };
     box.w = Math.max(200, Math.min(box.w, W - 20));
@@ -71,6 +72,7 @@ export function initWidgets(api) {
       const move = (e) => {
         el.style.left = `${Math.max(0, Math.min(e.clientX - dx, innerWidth - 60))}px`;
         el.style.top = `${Math.max(0, Math.min(e.clientY - dy, innerHeight - 40))}px`;
+        el.dispatchEvent(new Event("moved"));
       };
       const up = () => {
         handle.removeEventListener("pointermove", move);
@@ -83,7 +85,10 @@ export function initWidgets(api) {
     el.addEventListener("pointerdown", () => bringToFront(el));
     // Save the size after the user resizes it from the corner
     let timer;
-    new ResizeObserver(() => { clearTimeout(timer); timer = setTimeout(() => remember(el, id), 400); }).observe(el);
+    new ResizeObserver(() => {
+      el.dispatchEvent(new Event("moved"));
+      clearTimeout(timer); timer = setTimeout(() => remember(el, id), 400);
+    }).observe(el);
   }
 
   // ---------- opening and closing ----------
@@ -112,7 +117,12 @@ export function initWidgets(api) {
     bringToFront(el);
     open.set(data.id, { el, stop: build(el.querySelector(".w-body"), data, api) });
     markDock();
+    markFace();
   }
+
+  // JARVIS's face moves aside to the corner while an app is shown
+  const markFace = () => document.body.classList.toggle(
+    "face-corner", [...open.keys()].some((id) => id.startsWith("app_")));
 
   function closeWidget(id) {
     const widget = open.get(id);
@@ -122,6 +132,7 @@ export function initWidgets(api) {
     widget.el.classList.add("closing");
     setTimeout(() => widget.el.remove(), 200);
     markDock();
+    markFace();
   }
 
   api("widgets").then((list) => list.forEach(openWidget));
@@ -140,6 +151,30 @@ const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls ? 
                                              text !== undefined ? { textContent: text } : {});
 
 const BUILDERS = {
+  // A real app window (see jarvis/docking.py) sits exactly over the slot; we only
+  // tell JARVIS where the slot is whenever it moves or changes size.
+  app(body, data, api) {
+    body.classList.add("w-app");
+    const slot = el("div", "w-app-slot", "Connecting...");
+    body.append(slot);
+    const widget = body.closest(".widget");
+    let queued = false, stopped = false;
+    const report = () => {
+      if (queued || stopped) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        const r = slot.getBoundingClientRect();
+        api("app_rect", { id: data.id, x: r.left, y: r.top, w: r.width, h: r.height,
+                          scale: devicePixelRatio });
+      });
+    };
+    widget.addEventListener("moved", report);
+    window.addEventListener("resize", report);
+    setTimeout(report, 300);               // after the opening animation
+    return () => { stopped = true; window.removeEventListener("resize", report); };
+  },
+
   chat(body) {
     const transcript = $("transcript");
     body.append(transcript);
