@@ -195,6 +195,7 @@ class FishServer:
         self.counter = 0
         self.failures = 0
         self.starting = False
+        self.again = False             # restart once the current load ends
         self.out_dir = os.path.join(tempfile.gettempdir(), "jarvis_fish")
         os.makedirs(self.out_dir, exist_ok=True)
 
@@ -207,14 +208,32 @@ class FishServer:
             self.broken = None
         threading.Thread(target=self._start_safely, name="fish-start", daemon=True).start()
 
+    def restart(self):
+        """Load again (e.g. with a new voice sample), even if it's loading now."""
+        with self.start_lock:
+            self.again = self.starting      # the current load restarts when it ends
+            self.failures = 0
+        self.stop()
+        if not self.again:
+            self.start_in_background()
+
     def _start_safely(self):
+        from . import face
+        face.note("Loading the Fish voice (Kokoro speaks until it's ready)")
         try:
             self.start()
+            face.note("Fish voice ready")
         except Exception as error:
-            self.broken = str(error)
-            log.warning("Fish Speech not used: %s", error)
+            if not self.again:
+                self.broken = str(error)
+                log.warning("Fish Speech not used: %s", error)
+                face.note(f"Fish voice not used: {error}")
         finally:
-            self.starting = False
+            with self.start_lock:
+                self.starting = False
+                again, self.again = self.again, False
+            if again:
+                self.start_in_background()
 
     def start(self):
         """Start the server, wait for the model to load, and warm it up."""

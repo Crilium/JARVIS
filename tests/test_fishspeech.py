@@ -176,3 +176,34 @@ def test_new_words_register_the_voice_again(fish, tmp_path):
     fishspeech.register_voice()
     lab = os.path.join(fishspeech.FOLDER, "references", fishspeech.REFERENCE_ID, "sample.lab")
     assert open(lab).read() == "Good morning, sir."
+
+
+def test_new_voice_restarts_fish_even_while_loading(fish, monkeypatch):
+    from jarvis import face
+    notes = []
+    monkeypatch.setattr(face, "note", notes.append)
+    fish.start_in_background()
+    fish.restart()                               # while it's still loading
+    assert fish.ready.wait(30), fish.broken
+    deadline = time.time() + 30
+    while fish.starting and time.time() < deadline:
+        time.sleep(0.05)
+    assert not fish.again and fish.broken is None
+    assert notes[-1] == "Fish voice ready"
+    first = fish.proc
+    fish.restart()                               # once it's running
+    assert fish.ready.wait(30) and fish.proc is not first
+
+
+def test_setting_a_new_sample_reloads_fish(monkeypatch):
+    import main
+    restarted = []
+    monkeypatch.setattr(fishspeech, "VOICE_SAMPLE", "")      # put back afterwards
+    monkeypatch.setattr(voice._fish, "restart", lambda: restarted.append(1))
+    monkeypatch.setattr(fishspeech, "why_unavailable", lambda: None)
+    monkeypatch.setattr(voice, "TTS_ENGINE", "kokoro")
+    main._set_voice_sample("a.wav")
+    assert not restarted                         # not using Fish: nothing to reload
+    monkeypatch.setattr(voice, "TTS_ENGINE", "fish")
+    main._set_voice_sample("b.wav")
+    assert restarted and fishspeech.VOICE_SAMPLE == "b.wav"

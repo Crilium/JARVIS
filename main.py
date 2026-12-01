@@ -548,6 +548,17 @@ def _set_voice_engine(value):
         voice._fish.stop()                  # frees the graphics card
 
 
+def _set_voice_sample(value):
+    fishspeech.VOICE_SAMPLE = value
+    use_new_voice()
+
+
+def use_new_voice():
+    """A new voice sample (or its words): reload Fish so he speaks with it now."""
+    if voice.TTS_ENGINE == "fish" and not fishspeech.why_unavailable():
+        voice._fish.restart()
+
+
 def _set_brain(value):
     global BRAIN
     BRAIN = value
@@ -656,7 +667,7 @@ settings.register(
     "fish_voice_sample",
     "The voice Fish Speech copies: a .wav file (10-30 seconds of clear speech) and "
     "its words in a .txt file. Use the Import buttons below to add each one.",
-    "text", lambda: fishspeech.VOICE_SAMPLE, lambda v: setattr(fishspeech, "VOICE_SAMPLE", v))
+    "text", lambda: fishspeech.VOICE_SAMPLE, _set_voice_sample)
 settings.register(
     "fish_compile",
     "Fish Speech: compile the model for faster speech (slow first start; needs "

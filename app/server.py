@@ -219,7 +219,9 @@ class AppServer:
             return {"error": str(error), "status": fishspeech.sample_status(),
                     "path": fishspeech.VOICE_SAMPLE}
         if target and fishspeech.VOICE_SAMPLE != target:
-            settings.change_setting("fish_voice_sample", target)
+            settings.change_setting("fish_voice_sample", target)   # reloads Fish too
+        else:
+            self.core.use_new_voice()
         log.info("Voice sample: imported a %s", "recording" if wav else "transcript")
         return {"note": note, "status": fishspeech.sample_status(),
                 "path": fishspeech.VOICE_SAMPLE}
