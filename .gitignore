@@ -27,3 +27,6 @@ logs/
 
 # Speaker-recognition model (download: see jarvis/voice.py)
 speaker/
+
+# Claude Code local preview setup (personal paths)
+.claude/launch.json
