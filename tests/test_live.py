@@ -339,3 +339,12 @@ def test_face_follows_a_spoken_reply(claude, monkeypatch):
     assert "thinking" in seen and "speaking" in seen
     assert seen.index("thinking") < seen.index("speaking")
     assert seen.count("level") > 5
+
+
+def test_brain_understands_switch_off(claude, monkeypatch):
+    monkeypatch.setattr(main, "POWERING_DOWN", False)
+    try:
+        assert main.handle("That's everything for tonight, you can switch yourself off "
+                           "now.") == "exit"
+    finally:
+        main.POWERING_DOWN = False

@@ -452,10 +452,10 @@ typed = queue.Queue()
 events = queue.Queue()
 
 
-def confirm(question):
-    """Ask a yes/no question out loud; True only for a clear yes."""
+def ask_aloud(question, hint=""):
+    """Ask the user something out loud and return their answer (spoken or typed)."""
     question = profile.personalize(question)
-    print(f"\nJARVIS: {question} (yes/no)")
+    print(f"\nJARVIS: {question}{' ' + hint if hint else ''}")
     say(question)
     answer = ""
     if SPEAK_REPLIES or typed.empty():
@@ -464,7 +464,12 @@ def confirm(question):
     if not answer and not typed.empty():
         answer = typed.get_nowait()
     print(f"You: {answer or '(no answer)'}")
-    words = set(re.findall(r"[a-z]+", answer.lower()))
+    return answer
+
+
+def confirm(question):
+    """Ask a yes/no question out loud; True only for a clear yes."""
+    words = set(re.findall(r"[a-z]+", ask_aloud(question, "(yes/no)").lower()))
     return bool(words & YES_WORDS) and not words & {"no", "don't", "dont", "cancel", "stop"}
 
 
@@ -665,10 +670,19 @@ def handle(user_input, uncertain=False):
     logfile.heard(user_input, "not addressed" if uncertain else "to JARVIS")
 
     if not uncertain:
-        if command in ("exit", "goodbye", "shut down", "shutdown"):
-            print("\nJARVIS: Shutting down. Until next time.")
-            say("Shutting down. Until next time, sir.")
-            return "exit"
+        command = re.sub(r"^(jarvis|hey jarvis)[ ,]+|[ ,]+jarvis$", "", command)
+        if command in POWER_DOWN_PHRASES:
+            return power_down()
+        if command in AMBIGUOUS_SHUTDOWN:
+            # "Shut down" could mean JARVIS or the PC: ask
+            answer = ask_aloud("Me, sir, or the computer?").lower()
+            if re.search(r"\b(computer|pc|machine|laptop|desktop|windows)\b", answer):
+                return ask_jarvis("Shut down the computer.") or "done"
+            if re.search(r"\b(you|yourself|jarvis|program|app)\b", answer):
+                return power_down()
+            print("\nJARVIS: Very good, I'll carry on.\n")
+            say("Very good, I'll carry on.")
+            return "done"
         if command in ("clear", "clear memory"):
             reset_memory()
             print("\nJARVIS: Conversation memory cleared.\n")
@@ -702,7 +716,10 @@ def handle(user_input, uncertain=False):
             say("Microphone updated.")
             return "done"
 
-    return ask_jarvis(user_input, uncertain) or "done"
+    outcome = ask_jarvis(user_input, uncertain) or "done"
+    if POWERING_DOWN:                 # the brain used power_down_jarvis
+        return "exit"
+    return outcome
 
 
 # ==========================================
@@ -797,6 +814,45 @@ def run_event(event):
         return ask_jarvis(ROUTINE_NOTE.format(name=name, task=task),
                           full_model=True) or "done"
     return "quiet"
+
+
+# ==========================================
+# POWERING DOWN (closing JARVIS himself, not the PC)
+# ==========================================
+
+POWER_DOWN_PHRASES = {
+    "exit", "goodbye", "good bye", "power down", "go to sleep", "goodnight",
+    "shut yourself down", "shut yourself off", "turn yourself off",
+    "switch yourself off", "power yourself down", "that's all for today",
+}
+AMBIGUOUS_SHUTDOWN = {"shut down", "shutdown", "turn off", "switch off", "power off",
+                      "shut it down", "turn it off"}
+POWERING_DOWN = False
+
+
+def power_down():
+    print("\nJARVIS: Powering down. Until next time.")
+    say("Powering down. Until next time, sir.")
+    logfile.log.info("Powered down by voice command")
+    return "exit"
+
+
+def power_down_jarvis():
+    """Tool: the brain decided the user wants JARVIS himself to close."""
+    global POWERING_DOWN
+    POWERING_DOWN = True
+    logfile.log.info("Powering down (asked in conversation)")
+    return "JARVIS will close as soon as you finish this reply. Say a brief goodbye."
+
+
+tools.FUNCTIONS["power_down_jarvis"] = power_down_jarvis
+tools.TOOLS.append({"type": "function", "function": {
+    "name": "power_down_jarvis",
+    "description": "Close JARVIS himself (this program) when the user clearly wants "
+                   "you to switch off, go to sleep or shut yourself down. NOT for "
+                   "shutting down the computer (that's the power tool). If it's "
+                   "unclear which they mean, ask.",
+    "parameters": {"type": "object", "properties": {}, "required": []}}})
 
 
 def hear_the_rest(outcome):
