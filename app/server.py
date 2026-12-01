@@ -1,0 +1,296 @@
+"""
+The private web server behind JARVIS's app window.
+
+The window (app.py, pywebview) shows app/ui/index.html from here. The page talks
+to JARVIS through:
+    POST /api/<action>  JSON in, JSON out (setup, settings, typed messages, mute...)
+    GET  /events        a live stream: face state and voice level, the transcript,
+                        startup status and download progress
+
+Safety: it only listens on 127.0.0.1, on a random port; every API call and the
+event stream need a secret token that only the window's page is given; and
+requests must name 127.0.0.1 as the host, so a website can't reach it through a
+DNS-rebinding trick.
+"""
+
+import json
+import os
+import queue
+import secrets
+import shutil
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import requests
+
+from jarvis import cloud, face, gemma, profile, settings, voice
+from jarvis.log import log
+
+UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
+ORB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "orb")
+TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css",
+         ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
+
+
+class AppServer:
+    def __init__(self, core):
+        """core: the main module (JARVIS's brain, queues and settings)."""
+        self.core = core
+        self.token = secrets.token_urlsafe(24)
+        self.clients = []
+        self.lock = threading.Lock()
+        self.status = "waiting for setup" if core.needs_setup() else "starting"
+        self.window = None                 # set by app.py
+        self.started = False
+        self.http = None
+        self.mic_lock = threading.Lock()   # one microphone check at a time
+        face.connect(self._face_event)
+
+    # ---------- events to the page ----------
+
+    def _face_event(self, event, data):
+        self.send(event, data)
+
+    def send(self, event, data=None):
+        message = f"data: {json.dumps({'type': event, 'value': data})}\n\n".encode()
+        with self.lock:
+            clients = list(self.clients)
+        for q in clients:
+            try:
+                q.put_nowait(message)
+            except queue.Full:
+                pass
+
+    def set_status(self, status):
+        self.status = status
+        self.send("status", status)
+
+    # ---------- running JARVIS behind the window ----------
+
+    def start_jarvis(self):
+        if self.started:
+            return
+        self.started = True
+
+        def run():
+            try:
+                self.set_status("starting")
+                self.core.start_engines(ask_about_mic=False)
+                self.set_status("ready")
+                if self.core.INTERVIEW_AT_START:
+                    self.core.interview()
+                self.core.listen_loop()
+            except Exception:
+                log.exception("JARVIS stopped with an error")
+                self.set_status("error")
+                return
+            self.set_status("powered down")
+            if self.window:                       # he was told to power down
+                self.window.destroy()
+        threading.Thread(target=run, name="jarvis", daemon=True).start()
+
+    # ---------- the API the page calls ----------
+
+    def api_state(self, _):
+        return {"needs_setup": self.core.needs_setup(), "status": self.status,
+                "name": profile.NAME, "call_me": profile.CALL_ME,
+                "voice_on": self.core.SPEAK_REPLIES, "muted": voice.MUTED,
+                "brain": self.core.BRAIN, "connection": cloud.CONNECTION,
+                "claude_code": bool(cloud.find_claude_code()),
+                "api_key_saved": bool(cloud.get_api_key()),
+                "face": face.current, **self._ollama()}
+
+    def _ollama(self):
+        try:
+            tags = requests.get("http://localhost:11434/api/tags", timeout=2).json()
+            names = [m["name"] for m in tags.get("models", [])]
+            return {"ollama": "running", "gemma": gemma.MODEL in names,
+                    "gemma_model": gemma.MODEL}
+        except requests.exceptions.RequestException:
+            installed = shutil.which("ollama") or os.path.exists(os.path.expandvars(
+                r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe"))
+            return {"ollama": "installed" if installed else "missing", "gemma": False,
+                    "gemma_model": gemma.MODEL}
+
+    def api_mics(self, _):
+        saved = voice._saved_mic()
+        with self.mic_lock:
+            # Rescanning restarts the audio system, so only before JARVIS is listening
+            mics = voice.available_mics(rescan=not self.started)
+        return [{"name": name, "saved": name == saved} for _, name in mics]
+
+    def api_mic_level(self, body):
+        if self.started:
+            return {"level": None}          # JARVIS is using the mic; don't open another
+        with self.mic_lock:
+            for index, name in voice.available_mics(rescan=False):
+                if name == body.get("name"):
+                    level = voice._mic_level(index, seconds=0.25)
+                    return {"level": None if level is None else min(1.0, level / 12000)}
+        return {"level": None}
+
+    def api_setup(self, body):
+        """The setup wizard's answers. Saves everything, then starts JARVIS."""
+        name = " ".join(str(body.get("name", "")).split())
+        if not name:
+            return {"error": "Please tell JARVIS your name."}
+        profile.NAME = name
+        call_me = str(body.get("call_me", "sir")).strip()
+        profile.CALL_ME = "" if call_me.lower() == "nothing" else (call_me or "sir")
+        profile.SPEECH_HINTS = " ".join(str(body.get("hints", "")).split())
+        if body.get("mic"):
+            voice.choose_mic(body["mic"])
+        choice = body.get("brain", "api_key")
+        if choice == "api_key" and body.get("api_key"):
+            key = str(body["api_key"]).strip()
+            if not key.startswith("sk-ant-"):
+                return {"error": "That doesn't look like a Claude API key (they start "
+                                 "with sk-ant-)."}
+            cloud.save_api_key(key)
+        cloud.CONNECTION = {"api_key": "api_key", "subscription": "subscription"}.get(
+            choice, "none")
+        self.core.BRAIN = "gemma" if choice == "gemma" else "claude"
+        self.core.INTERVIEW_AT_START = bool(body.get("interview"))
+        settings.save()
+        log.info("Setup finished in the app window (brain: %s)", choice)
+        self.start_jarvis()
+        return {"ok": True}
+
+    def api_settings(self, _):
+        return settings.describe_all()
+
+    def api_set_setting(self, body):
+        return {"message": settings.change_setting(body.get("name"), body.get("value"))}
+
+    def api_set_mic(self, body):
+        ok = voice.choose_mic(body.get("name"))
+        return {"ok": ok}
+
+    def api_save_api_key(self, body):
+        key = str(body.get("api_key", "")).strip()
+        if not key.startswith("sk-ant-"):
+            return {"error": "That doesn't look like a Claude API key (they start with sk-ant-)."}
+        cloud.save_api_key(key)
+        return {"ok": True}
+
+    def api_send(self, body):
+        text = " ".join(str(body.get("text", "")).split())
+        if text:
+            self.core.typed.put(text)
+        return {"ok": bool(text)}
+
+    def api_mute(self, body):
+        voice.MUTED = bool(body.get("muted"))
+        face.note("microphone off" if voice.MUTED else "microphone on")
+        return {"muted": voice.MUTED}
+
+    def api_download_gemma(self, _):
+        """Download the Gemma model through Ollama, reporting progress as events."""
+        def pull():
+            try:
+                with requests.post("http://localhost:11434/api/pull", stream=True,
+                                   timeout=None, json={"model": gemma.MODEL}) as r:
+                    for line in r.iter_lines():
+                        if line:
+                            step = json.loads(line)
+                            self.send("download", {"status": step.get("status", ""),
+                                                   "done": step.get("completed", 0),
+                                                   "total": step.get("total", 0)})
+                self.send("download", {"status": "success", "done": 1, "total": 1})
+            except Exception as error:
+                log.warning("Gemma download failed: %s", error)
+                self.send("download", {"status": f"error: {error}", "done": 0, "total": 0})
+        threading.Thread(target=pull, name="gemma-download", daemon=True).start()
+        return {"ok": True}
+
+    # ---------- the web server ----------
+
+    def start(self):
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _host_ok(self):
+                return self.headers.get("Host", "") == f"127.0.0.1:{server.port}"
+
+            def _send(self, status, body=b"", kind="application/json"):
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                if not self._host_ok():
+                    return self._send(403)
+                path = self.path.split("?")[0]
+                if path == "/events":
+                    if f"token={server.token}" not in self.path:
+                        return self._send(403)
+                    return self._events()
+                if path == "/":
+                    path = "/index.html"
+                if path.startswith("/face/"):       # the (temporary) orb, if present
+                    rel = path[len("/face/"):]
+                    if rel not in ("orb.js", "lib/three.module.min.js",
+                                   "lib/three.core.min.js"):
+                        return self._send(404)
+                    file = os.path.join(ORB_DIR, *rel.split("/"))
+                else:
+                    file = os.path.normpath(os.path.join(UI_DIR, path.lstrip("/")))
+                    if not file.startswith(UI_DIR):
+                        return self._send(404)
+                if not os.path.isfile(file):
+                    return self._send(404)
+                with open(file, "rb") as f:
+                    body = f.read()
+                if file.endswith("index.html"):
+                    body = body.replace(b"{{TOKEN}}", server.token.encode())
+                self._send(200, body, TYPES.get(os.path.splitext(file)[1], "text/plain"))
+
+            def do_POST(self):
+                if not self._host_ok() or self.headers.get("X-Jarvis-Token") != server.token:
+                    return self._send(403)
+                action = self.path.strip("/").split("/")[-1]
+                handler = getattr(server, f"api_{action}", None)
+                if not self.path.startswith("/api/") or handler is None:
+                    return self._send(404)
+                try:
+                    length = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(length) or b"{}")
+                    result = handler(body)
+                except Exception as error:
+                    log.exception("App window request %s failed", action)
+                    result = {"error": str(error)}
+                self._send(200, json.dumps(result).encode())
+
+            def _events(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                q = queue.Queue(maxsize=500)
+                for event, value in (("status", server.status), ("state", face.current)):
+                    q.put(f"data: {json.dumps({'type': event, 'value': value})}\n\n".encode())
+                with server.lock:
+                    server.clients.append(q)
+                try:
+                    while True:
+                        try:
+                            self.wfile.write(q.get(timeout=15))
+                        except queue.Empty:
+                            self.wfile.write(b": keep-alive\n\n")
+                        self.wfile.flush()
+                except OSError:
+                    pass
+                finally:
+                    with server.lock:
+                        server.clients.remove(q)
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.http.server_address[1]
+        threading.Thread(target=self.http.serve_forever, name="app-server", daemon=True).start()
+        return f"http://127.0.0.1:{self.port}/"

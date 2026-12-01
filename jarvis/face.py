@@ -55,3 +55,26 @@ def state(name):
 def level(bass, mid=0.0):
     if _listeners:
         _send("level", (round(float(bass), 3), round(float(mid), 3)))
+
+
+# ---- The conversation, for a transcript (faces that don't show text ignore these) ----
+
+def heard(text):
+    """What the user said or typed."""
+    _send("heard", text)
+
+
+def said(piece):
+    """Part of JARVIS's reply, as it's written (mood tags already removed)."""
+    if piece:
+        _send("said", piece)
+
+
+def said_done():
+    """JARVIS finished a reply (or a part of one, before an action)."""
+    _send("said_end", None)
+
+
+def note(text):
+    """A small status line, e.g. "(quick model)" or "Interrupted"."""
+    _send("note", text)

@@ -187,7 +187,9 @@ class Reply:
         if not self.started:
             print("\nJARVIS: ", end="", flush=True)
             self.started = True
-        print(self.display.feed(piece), end="", flush=True)
+        shown = self.display.feed(piece)
+        print(shown, end="", flush=True)
+        face.said(shown)                  # the app window's transcript
         if self.speaker:
             self.speaker.feed(piece)
 
@@ -196,7 +198,10 @@ class Reply:
             self.deciding, held, self.held = False, self.held, ""
             self._show(held)
         if self.started:
-            print(self.display.flush() + "\n")
+            rest = self.display.flush()
+            print(rest + "\n")
+            face.said(rest)
+            face.said_done()
             self.started = False
         if self.speaker:
             self.speaker.finish()
@@ -269,6 +274,7 @@ def pick_model(user_input, full_model=False):
             pass
     if model == router.FAST_MODEL:
         print("(quick model)")
+        face.note("quick model")
     return f"{model} ({category}: {reason})"
 
 
@@ -442,8 +448,13 @@ def ask_gemma(user_input, note=""):
 # ==========================================
 
 def say(text):
+    """A single line from JARVIS (greetings, questions, alerts): shown in the app
+    window's transcript, and spoken if voice replies are on."""
+    text = profile.personalize(text)              # "sir" -> what the user likes
+    face.said(voice.strip_emotions(text))
+    face.said_done()
     if SPEAK_REPLIES:
-        voice.speak(profile.personalize(text))   # "sir" -> what the user likes
+        voice.speak(text)
 
 
 # Anything typed + ENTER lands here (filled by keyboard_reader)
@@ -668,6 +679,7 @@ def handle(user_input, uncertain=False):
     global SPEAK_REPLIES
     command = user_input.lower().strip(" .,!?")
     logfile.heard(user_input, "not addressed" if uncertain else "to JARVIS")
+    face.heard(user_input)
 
     if not uncertain:
         command = re.sub(r"^(jarvis|hey jarvis)[ ,]+|[ ,]+jarvis$", "", command)
@@ -948,23 +960,32 @@ def keyboard_reader(typed):
 # MAIN PROGRAM
 # ==========================================
 
-def main():
+def boot():
+    """Logging, personal files and saved settings. The first thing either way of
+    running JARVIS does (main() in a terminal, app.py in a window)."""
     logfile.setup()     # <data folder>/logs/jarvis.log
     moved = profile.move_old_files()   # personal files used to sit in the code folder
     if moved:
         print(f"(Moved your {', '.join(moved)} to {profile.DATA_DIR})")
     settings.load()     # settings you changed by voice last time
-    if not profile.NAME:
-        first_run()
+
+
+def needs_setup():
+    """A new user who hasn't been through first-run setup yet."""
+    return not profile.NAME
+
+
+def start_engines(ask_about_mic=True):
+    """Pick the mic, then load the brain, the voice and speech recognition all at
+    once. With the Claude brain, Gemma isn't loaded (your graphics card stays
+    free); he only loads if he's needed as the backup."""
     log.info("Brain: %s | Claude connection: %s%s | Gemma: %s", BRAIN, cloud.CONNECTION,
              "" if cloud.available() else f" (not available: {cloud.why_unavailable()})",
              gemma.MODEL)
-    voice.setup_mic()   # saved mic if plugged in, otherwise ask which one
+    voice.setup_mic(ask=ask_about_mic)   # saved mic if plugged in, otherwise ask
     startup()
-    # Load the brain, the voice and speech recognition all at once. With the
-    # Claude brain, Gemma isn't loaded (your graphics card stays free); he only
-    # loads if he's needed as the backup.
     print("(Starting up...)")
+    face.state("thinking")
     first_brain = brain.start if use_agent() else lambda: gemma.preload(instructions(gemma.MEMORY_BUDGET, gemma_mind))
     loaders = [threading.Thread(target=first_brain),
                threading.Thread(target=voice.warm_up)]
@@ -974,13 +995,25 @@ def main():
     for loader in loaders:
         loader.join()
     say("JARVIS online. How may I assist you, sir?")
-
-    threading.Thread(target=keyboard_reader, args=(typed,), daemon=True).start()
     routines.start(events)   # morning briefing, email checks, meeting reminders...
+
+
+def main():
+    """Run JARVIS in a terminal (app.py runs him in a window)."""
+    boot()
+    if needs_setup():
+        first_run()
+    start_engines()
+    threading.Thread(target=keyboard_reader, args=(typed,), daemon=True).start()
     start_orb()              # TEMPORARY face (the orb folder); harmless if removed
     if INTERVIEW_AT_START:   # a new user asked to be interviewed during setup
         interview()
+    listen_loop()
 
+
+def listen_loop():
+    """Wait for his name (or typed messages, routines, reminders) and handle each
+    request, until he's told to power down."""
     while True:
         try:
             print('[Waiting for "JARVIS"...]')

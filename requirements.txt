@@ -26,6 +26,9 @@ keyring==25.7.0
 google-api-python-client==2.202.0
 google-auth-oauthlib==1.5.0
 
+# The app window (app.py)
+pywebview==6.2.1
+
 # PC control
 psutil==7.2.2
 pillow==13.0.0

@@ -132,10 +132,13 @@ def mic_name():
     return sd.query_devices(MIC_DEVICE, kind="input")["name"]
 
 
-def available_mics():
-    """Microphones plugged in right now, as [(device_index, name)]."""
+def available_mics(rescan=True):
+    """Microphones plugged in right now, as [(device_index, name)].
+    rescan restarts the audio system so newly plugged-in mics show up: ONLY safe
+    when nothing is recording (it crashes any open microphone stream)."""
     import sounddevice as sd
-    sd._terminate(); sd._initialize()   # rescan, so newly plugged-in mics show up
+    if rescan:
+        sd._terminate(); sd._initialize()
     mme = next(i for i, api in enumerate(sd.query_hostapis()) if api["name"] == "MME")
     return [(i, d["name"]) for i, d in enumerate(sd.query_devices())
             if d["hostapi"] == mme and d["max_input_channels"] > 0
@@ -172,9 +175,11 @@ def _save_mic(name):
         json.dump({"name": name}, f, indent=2)
 
 
-def setup_mic(read_line=input, force=False):
+def setup_mic(read_line=input, force=False, ask=True):
     """Use the saved mic if it's plugged in; otherwise list the mics, test each
-    one's sound level, and let you pick. The choice is saved to mic.json."""
+    one's sound level, and let you pick. The choice is saved to mic.json.
+    ask=False (the app window): never ask here; use Windows' default mic instead,
+    and the user can pick one in Settings."""
     global MIC_DEVICE
     mics = available_mics()
     if not mics:
@@ -190,6 +195,10 @@ def setup_mic(read_line=input, force=False):
                 return
         if saved:
             print(f"Your saved microphone '{saved}' isn't plugged in.")
+        if not ask:
+            MIC_DEVICE = None
+            log.info("Using the Windows default microphone (saved one: %s)", saved)
+            return
 
     print("\nMicrophones found (testing each one - say something!):")
     for number, (index, name) in enumerate(mics, 1):
@@ -237,6 +246,7 @@ def clean_for_speech(text):
 # a word is ignored if it's in what he's saying right now.
 
 BARGE_IN = True              # setting barge_in
+MUTED = False                # the app window's mic button: stop listening
 INTERRUPT_PHRASES = ["jarvis", "stop", "wait", "quiet", "enough", "cancel", "pause",
                      "hold on", "shut up", "be quiet", "that's enough"]
 INTERRUPTED = threading.Event()   # set when the user cut in; cleared per request
@@ -934,6 +944,8 @@ def listen(timeout=LISTEN_TIMEOUT, show=True, raw=False):
     audio = queue.Queue()
     recorded, heard, done_at = [], [], None
 
+    if MUTED and not raw:
+        return ""                          # the mic is switched off in the app window
     if show:
         print("[Listening...]")
     started = time.time()
@@ -1044,6 +1056,8 @@ def wait_for_wake_word(typed=None, events=None):
                 chunk = audio.get(timeout=0.5)
             except queue.Empty:
                 continue
+            if MUTED:
+                continue                   # mic switched off: hear nothing
             recorded.append(chunk)
 
             # Only trust the name spotter's FINAL verdict - its in-progress guesses
@@ -1084,3 +1098,14 @@ def wait_for_wake_word(typed=None, events=None):
                 transcript = _transcribe(pcm, said)
                 command, direct = _split_wake(transcript, said)
                 return ("voice" if direct else "mentioned", command)
+
+
+def choose_mic(name):
+    """Use (and save) the microphone with this name, e.g. picked in the app window."""
+    global MIC_DEVICE
+    for index, mic in available_mics():
+        if mic == name:
+            MIC_DEVICE = index
+            _save_mic(name)
+            return True
+    return False

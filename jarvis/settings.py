@@ -77,6 +77,15 @@ def change_setting(setting, value):
     return f"Setting changed: {setting} is now {_show(new)} (was {_show(old)}). Saved."
 
 
+def describe_all():
+    """Every setting, for a settings screen: name, description, kind, value and
+    its allowed choices or range."""
+    return [{"name": name, "description": spec["description"], "kind": spec["kind"],
+             "value": spec["get"](), "choices": spec["choices"],
+             "low": spec["low"], "high": spec["high"]}
+            for name, spec in _registry.items()]
+
+
 def list_settings():
     return "Current settings: " + "; ".join(
         f"{name} = {_show(spec['get']())}" for name, spec in _registry.items()) + "."
