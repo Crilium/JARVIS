@@ -254,7 +254,10 @@ class FishServer:
                    "--decoder-config-name", "firefly_gan_vq", "--half"]
         if COMPILE:
             command.append("--compile")
-        env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
+        env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+               # keep the compiled model between starts (otherwise ~40 s every start)
+               "TORCHINDUCTOR_FX_GRAPH_CACHE": "1",
+               "TORCHINDUCTOR_CACHE_DIR": profile.data_file("fish_compile_cache")}
         logfile = open(profile.data_file("fish_speech.log"), "ab")
         self.proc = subprocess.Popen(command, cwd=FOLDER, env=env, stdout=logfile,
                                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,

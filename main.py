@@ -1182,17 +1182,27 @@ def start_engines(ask_about_mic=True):
              "" if cloud.available() else f" (not available: {cloud.why_unavailable()})",
              gemma.MODEL)
     voice.setup_mic(ask=ask_about_mic)   # saved mic if plugged in, otherwise ask
+    began = time.time()
     startup()
     print("(Starting up...)")
     face.state("thinking")
     first_brain = brain.start if use_agent() else lambda: gemma.preload(instructions(gemma.MEMORY_BUDGET, gemma_mind))
-    loaders = [threading.Thread(target=first_brain),
-               threading.Thread(target=voice.warm_up)]
+    took = {}
+
+    def timed(name, load):
+        def run():
+            started = time.time()
+            load()
+            took[name] = time.time() - started
+        return threading.Thread(target=run, name=f"load-{name}")
+    loaders = [timed("brain", first_brain), timed("voice", voice.warm_up),
+               timed("listening", voice.warm_up_listening)]   # Vosk + Whisper
     for loader in loaders:
         loader.start()
-    voice.warm_up_listening()  # Vosk + Whisper
     for loader in loaders:
         loader.join()
+    log.info("Ready in %.0fs (%s)", time.time() - began,
+             ", ".join(f"{name} {seconds:.0f}s" for name, seconds in took.items()))
     say("JARVIS online. How may I assist you, sir?")
     finished = tools.resume_timers()     # timers carry on across restarts
     if finished:
