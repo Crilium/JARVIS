@@ -16,8 +16,8 @@ import sys
 import threading
 import time
 
-from jarvis import (agent, cloud, curiosity, desktop, face, gemma, memory, permissions,
-                    profile, router, routines, settings, tools, voice)
+from jarvis import (agent, cloud, curiosity, desktop, face, fishspeech, gemma, memory,
+                    permissions, profile, router, routines, settings, tools, voice)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -540,6 +540,14 @@ def _set_speed(value):
     voice._kokoro.stop()          # the voice engine restarts with the new speed
 
 
+def _set_voice_engine(value):
+    voice.TTS_ENGINE = value
+    if value == "fish":
+        voice._fish.start_in_background()   # Kokoro speaks until it's loaded
+    else:
+        voice._fish.stop()                  # frees the graphics card
+
+
 def _set_brain(value):
     global BRAIN
     BRAIN = value
@@ -640,6 +648,27 @@ settings.register(
     "voice_replies",
     "Speak replies out loud. OFF = text only on screen (he can still hear the user).",
     "bool", lambda: SPEAK_REPLIES, _set_global("SPEAK_REPLIES"))
+settings.register(
+    "fish_speech_folder",
+    "Where Fish Speech is installed (for voice_engine fish), e.g. C:\\FishSpeech.",
+    "text", lambda: fishspeech.FOLDER, lambda v: setattr(fishspeech, "FOLDER", v))
+settings.register(
+    "fish_voice_sample",
+    "The voice Fish Speech copies: a .wav file (10-30 seconds of clear speech), with "
+    "its words in a .txt or .lab file of the same name next to it.",
+    "text", lambda: fishspeech.VOICE_SAMPLE, lambda v: setattr(fishspeech, "VOICE_SAMPLE", v))
+settings.register(
+    "fish_compile",
+    "Fish Speech: compile the model for faster speech (slow first start; needs "
+    "triton-windows installed in Fish Speech). Takes effect when Fish restarts.",
+    "bool", lambda: fishspeech.COMPILE, lambda v: setattr(fishspeech, "COMPILE", v))
+settings.register(
+    "voice_engine",
+    "Which voice speaks: kokoro (built in, offline), fish (Fish Speech with the voice "
+    "from fish_voice_sample; needs a graphics card with ~4.5 GB free, and Kokoro "
+    "speaks while it loads or if it can't run) or edge (Microsoft's online voice).",
+    "choice", lambda: voice.TTS_ENGINE, _set_voice_engine,
+    choices=["kokoro", "fish", "edge"])
 settings.register(
     "speaking_speed",
     "How fast JARVIS talks: 0.7 (slow) to 1.5 (fast); 1.0 is normal. 'Talk faster' "

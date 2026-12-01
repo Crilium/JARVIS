@@ -21,7 +21,7 @@ import threading
 import time
 import winsound
 
-from . import face, profile
+from . import face, fishspeech, profile
 from .log import log
 
 
@@ -34,7 +34,9 @@ def _warn(message):
 # VOICE SETTINGS
 # ==========================================
 
-TTS_ENGINE = "kokoro"            # "kokoro" (natural, offline) or "edge" (Ryan, online)
+TTS_ENGINE = "kokoro"            # "kokoro" (natural, offline), "fish" (a cloned voice, see
+                                 # fishspeech.py; Kokoro covers until it's ready) or "edge"
+                                 # (Ryan, online)
 
 _HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the JARVIS folder
 
@@ -475,16 +477,20 @@ def _kill_tree(proc):
 
 
 _kokoro = _Kokoro()
+_fish = fishspeech.FishServer()
 _kokoro_broken = False   # once Kokoro fails, stay on the backup so the voice doesn't flip
 
 
 def _use_kokoro():
-    return TTS_ENGINE == "kokoro" and not _kokoro_broken
+    return TTS_ENGINE in ("kokoro", "fish") and not _kokoro_broken
 
 
 def warm_up():
-    """Start the voice ahead of time so the first reply isn't slower."""
+    """Start the voice ahead of time so the first reply isn't slower. Fish Speech
+    loads in the background (Kokoro speaks until it's ready)."""
     global _kokoro_broken
+    if TTS_ENGINE == "fish":
+        _fish.start_in_background()
     if _use_kokoro():
         try:
             _kokoro.synthesize("Ready.")
@@ -496,6 +502,11 @@ def warm_up():
 def _synthesize(text, emotion="neutral"):
     """Turn text into an audio file with the chosen voice. Returns the file path."""
     global _kokoro_broken
+    if TTS_ENGINE == "fish" and _fish.ready.is_set():
+        try:
+            return _fish.synthesize(text)
+        except Exception as error:
+            log.info("Kokoro speaks this sentence: %s", error)
     if _use_kokoro():
         try:
             return _kokoro.synthesize(text, emotion)
@@ -799,7 +810,7 @@ _whisper = _Whisper()
 
 def shutdown():
     """Stop the background voice and Whisper servers."""
-    for server in (_kokoro, _whisper):
+    for server in (_kokoro, _whisper, _fish):
         try:
             server.stop()
         except Exception:
