@@ -49,3 +49,35 @@ def test_orb_page_is_served():
     page = urllib.request.urlopen(url, timeout=5).read().decode()
     script = urllib.request.urlopen(url + "orb.js", timeout=5).read().decode()
     assert "createOrb" in page and "setLevel" in script
+
+
+def test_memory_changes_reach_the_face(fresh_memory):
+    seen = []
+    listener = lambda event, data: seen.append((event, data))   # noqa: E731
+    face.connect(listener)
+    try:
+        fresh_memory.remember("The user drives a red bike", category="about_user",
+                              tags=["bike"])
+        fresh_memory.remember("The bike needs new brakes", tags=["bike", "brakes"],
+                              related_to=["#1"])
+        fresh_memory.recall("bike")
+        fresh_memory.link_memories(["#1", "#2"])
+        fresh_memory.forget(["#2"])
+        face.tool("mcp__jarvis__open_app")
+    finally:
+        face.disconnect(listener)
+    kinds = [(data["kind"] if event == "memory" else event) for event, data in seen
+             if event in ("memory", "tool")]
+    assert kinds == ["saved", "saved", "recalled", "linked", "forgotten", "tool"]
+    second = [d for e, d in seen if e == "memory"][1]["data"]
+    assert second["id"] == 2 and second["links"] == [1]
+    assert seen[-1] == ("tool", "open_app")
+
+
+def test_the_whole_graph_for_the_constellation(fresh_memory):
+    fresh_memory.remember("The user has a cat called Mo", category="about_user", tags=["cat"])
+    fresh_memory.remember("Mo needs her jabs in May", tags=["cat", "vet"], related_to=["#1"])
+    graph = fresh_memory.graph()
+    assert [n["id"] for n in graph["nodes"]] == [1, 2]
+    assert graph["links"] == [[1, 2]] or graph["links"] == [[2, 1]]
+    assert graph["nodes"][0]["age"] == 0

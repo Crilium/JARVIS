@@ -78,3 +78,21 @@ def said_done():
 def note(text):
     """A small status line, e.g. "(quick model)" or "Interrupted"."""
     _send("note", text)
+
+
+# ---- Memory and actions, for faces that show JARVIS's mind (the constellation) ----
+
+def memory(kind, data):
+    """Something happened in his memory:
+        ("saved",     {"id", "text", "category", "importance", "links": [ids]})
+        ("recalled",  [ids])          remembered (searched for, or reminded of)
+        ("linked",    [ids])          these were connected
+        ("forgotten", [ids])"""
+    if _listeners and data:
+        _send("memory", {"kind": kind, "data": data})
+
+
+def tool(name):
+    """He's using a tool (an action on the PC, a search, a memory...)."""
+    if _listeners:
+        _send("tool", name.split("__")[-1])

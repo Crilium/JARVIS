@@ -98,7 +98,7 @@ class AppServer:
                 "brain": self.core.BRAIN, "connection": cloud.CONNECTION,
                 "claude_code": bool(cloud.find_claude_code()),
                 "api_key_saved": bool(cloud.get_api_key()),
-                "face": face.current, **self._ollama()}
+                "face": face.current, "face_style": self.core.FACE, **self._ollama()}
 
     def _ollama(self):
         try:
@@ -183,6 +183,12 @@ class AppServer:
         voice.MUTED = bool(body.get("muted"))
         face.note("microphone off" if voice.MUTED else "microphone on")
         return {"muted": voice.MUTED}
+
+    def api_memory_graph(self, _):
+        """Every memory and link, once, for the constellation face (changes then
+        arrive as "memory" events)."""
+        from jarvis import memory
+        return memory.graph()
 
     def api_download_gemma(self, _):
         """Download the Gemma model through Ollama, reporting progress as events."""

@@ -28,6 +28,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
 #glow.thinking { animation: breathe 1.2s ease-in-out infinite; opacity: .85; }
 #glow.speaking { transform: scale(1.25); opacity: 1; }
 @keyframes breathe { 50% { transform: scale(.85); } }
+#face-label {
+  position: fixed; z-index: 3; max-width: 320px; pointer-events: none;
+  padding: 6px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.4;
+  background: rgba(9,16,25,.9); border: 1px solid var(--line); color: var(--ink);
+}
 
 /* ---------- header ---------- */
 header {

@@ -11,12 +11,21 @@ async function api(action, body = {}) {
 }
 
 // ---------------- the face ----------------
-// The (temporary) orb from the orb folder if it's there; otherwise a simple glow.
+// The memory constellation (setting "face"), or the particle orb from the orb
+// folder; if neither can run (no WebGL), a simple glow.
 let orb = null;
+const faceStyle = (await api("state")).face_style;
 try {
-  const { createOrb } = await import("/face/orb.js");
-  orb = createOrb($("orb"));
-} catch {
+  if (faceStyle === "orb") {
+    const { createOrb } = await import("/face/orb.js");
+    orb = createOrb($("orb"));
+  } else {
+    const { createConstellation } = await import("/constellation/constellation.js");
+    orb = createConstellation($("orb"), { loadGraph: () => api("memory_graph"),
+                                         label: $("face-label") });
+  }
+} catch (error) {
+  console.warn("Face unavailable:", error);
   $("orb").classList.add("hidden");
   $("glow").classList.remove("hidden");
 }
@@ -54,6 +63,10 @@ events.onmessage = (message) => {
     if (status === "ready") showStatus(LABELS[value] || value, value);
   } else if (type === "level") {
     if (orb) orb.setLevel(value[0], value[1]);
+  } else if (type === "memory") {
+    if (orb && orb.onMemory) orb.onMemory(value.kind, value.data);
+  } else if (type === "tool") {
+    if (orb && orb.onTool) orb.onTool(value);
   } else if (type === "status") {
     status = value;
     if (value === "ready") showStatus(LABELS.idle);

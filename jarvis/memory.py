@@ -33,6 +33,7 @@ import os
 import re
 import sqlite3
 
+from . import face  # noqa: E402
 from .profile import CODE_DIR, data_file  # noqa: E402
 
 DB_FILE = data_file("memory.db")
@@ -231,6 +232,7 @@ def remember(fact, category="other", importance=3, tags=None, related_to=None,
                 conn.execute("UPDATE memories SET tags = ?, importance = MAX(importance, ?), "
                              "last_used = ? WHERE id = ?",
                              (merged, importance, _now(), row["id"]))
+                face.memory("recalled", [row["id"]])
                 return f"Already remembered as #{row['id']}: {row['text']}"
         links, note = set(), ""
         if replaces:
@@ -251,6 +253,8 @@ def remember(fact, category="other", importance=3, tags=None, related_to=None,
         links.discard(new_id)
         for other in links:
             _link(conn, new_id, other)
+    face.memory("saved", {"id": new_id, "text": fact[:120], "category": category,
+                          "importance": importance, "links": sorted(links)})
     linked = f" Linked to {', '.join('#' + str(i) for i in sorted(links))}." if links else ""
     return f"Remembered as #{new_id}: {fact.rstrip('.')}.{linked}{note}"
 
@@ -269,6 +273,7 @@ def recall(query, limit=8):
         _touch(conn, ids)                  # remembering something refreshes it
         lines = [_line(r, _links_of(conn, r["id"])) for r in found]
         lines += ["linked: " + _line(r) for r in linked]
+    face.memory("recalled", ids + [r["id"] for r in linked])
     if not lines:
         return f"Nothing in memory matches '{query}'. Try other words, or it isn't known."
     return "From memory:\n" + "\n".join(lines)
@@ -291,6 +296,7 @@ def forget(memories=None, memory=None):
                 continue
             conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
             gone.append(f"#{memory_id} {row['text']}")
+            face.memory("forgotten", [memory_id])
     result = f"Forgotten {len(gone)}: " + " | ".join(gone) if gone else "Nothing forgotten."
     if missing:
         result += f" No match for: {' | '.join(missing)}. Use recall to find them."
@@ -308,6 +314,7 @@ def link_memories(memories):
                 _link(conn, a, b)
     if len(ids) < 2:
         return "Error: need at least two existing memories to link."
+    face.memory("linked", ids)
     return f"Linked {', '.join('#' + str(i) for i in ids)}."
 
 
@@ -386,9 +393,31 @@ def reminders(text, already_in_mind, limit=REMINDERS_PER_MESSAGE):
     if not rows:
         return "", []
     already_in_mind.update(r["id"] for r in rows)
+    face.memory("recalled", [r["id"] for r in rows])
     note = ("(Reminded from long-term memory; may or may not be relevant:\n"
             + "\n".join("- " + _line(r) for r in rows) + ")\n\n")
     return note, [r["id"] for r in rows]
+
+
+def graph():
+    """Every memory and link, for the constellation face: {"nodes": [...], "links":
+    [[a, b], ...]}. Each node: id, text (shortened), category, importance, uses,
+    age in days since it was last used."""
+    conn = _db()
+    now = datetime.datetime.now()
+    nodes = []
+    for row in conn.execute("SELECT * FROM memories"):
+        try:
+            when = datetime.datetime.strptime(row["last_used"] or row["created"],
+                                              "%Y-%m-%d %H:%M")
+            age = max(0.0, (now - when).total_seconds() / 86400)
+        except (TypeError, ValueError):
+            age = 0.0
+        nodes.append({"id": row["id"], "text": row["text"][:120],
+                      "category": row["category"], "importance": row["importance"],
+                      "uses": row["uses"] or 0, "age": round(age, 1)})
+    links = [[r["a"], r["b"]] for r in conn.execute("SELECT a, b FROM links WHERE a < b")]
+    return {"nodes": nodes, "links": links}
 
 
 # ==========================================

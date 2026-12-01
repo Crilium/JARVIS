@@ -1,0 +1,319 @@
+// JARVIS's face: his memories as a constellation.
+//
+// Every memory is a star around a bright core (JARVIS himself), coloured by kind
+// and joined to the memories it's really linked to. Stars flare when he recalls
+// them, new ones are born as he learns, links light up as he connects things, and
+// old minor memories drift out into a faint nebula. The core breathes with his
+// voice and pulses when he uses a tool.
+//
+// Drawn in two draw calls (one for all the stars, one for all the links), with
+// every pulse and flicker worked out on the graphics card from a few numbers.
+// The layout runs in a Web Worker (layout.js) and only moves while something
+// changes. Labels appear only when you point at a star.
+
+import * as THREE from "../lib/three.module.min.js";
+
+const COLOURS = {
+  about_user: "#7cc4f5", preference: "#b69cff", people: "#ffb86b",
+  projects: "#5ef0c0", conversation: "#8fa3b8", other: "#d9ecfa",
+};
+const CORE_COLOUR = "#e8f6ff";
+const NEBULA_AFTER_DAYS = 45;     // unused minor memories start to fade out...
+const NEBULA_FULL_DAYS = 150;     // ...and are fully in the nebula by now
+
+const STAR_VERTEX = `
+  uniform float uTime, uLevel, uPixel, uThinking;
+  attribute vec3 aColor;
+  attribute float aSize, aPulse, aSeed, aNebula, aBorn, aGone;
+  varying vec3 vColor;
+  varying float vAlpha, vSoft;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    float since = uTime - aPulse;
+    float pulse = since >= 0.0 ? exp(-since * 1.4) : 0.0;
+    float flicker = 0.82 + 0.18 * sin(uTime * (0.9 + aSeed * 2.2) + aSeed * 40.0)
+                  + uThinking * 0.22 * sin(uTime * 7.0 + aSeed * 25.0);
+    float born = clamp((uTime - aBorn) / 1.6, 0.0, 1.0);
+    float gone = aGone > 0.0 ? clamp((uTime - aGone) / 1.2, 0.0, 1.0) : 0.0;
+    float voice = aSize > 3.0 ? uLevel * 1.4 : uLevel * 0.25;   // the core listens hardest
+    float size = aSize * (1.0 + pulse * 1.6 + voice) * (1.0 + aNebula * 2.2) * (0.6 + 0.4 * born);
+    gl_PointSize = size * uPixel * (260.0 / -mv.z);
+    gl_Position = projectionMatrix * mv;
+    vColor = mix(aColor, vec3(1.0), pulse * 0.6);
+    vAlpha = flicker * born * (1.0 - gone) * mix(1.0, 0.2, aNebula) * (0.6 + pulse * 0.9);
+    vSoft = aNebula;
+  }`;
+const STAR_FRAGMENT = `
+  varying vec3 vColor;
+  varying float vAlpha, vSoft;
+  void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float d = dot(p, p);
+    if (d > 1.0) discard;
+    float glow = (exp(-d * mix(7.0, 2.2, vSoft)) + exp(-d * 40.0) * (1.0 - vSoft)) * (1.0 - d);
+    gl_FragColor = vec4(vColor, min(1.0, glow * vAlpha));   // additive: colour x alpha
+  }`;
+const LINK_VERTEX = `
+  uniform float uTime, uThinking;
+  attribute float aPulse, aDim;
+  varying float vAlpha;
+  void main() {
+    float since = uTime - aPulse;
+    float pulse = since >= 0.0 ? exp(-since * 1.1) : 0.0;
+    vAlpha = (0.16 + uThinking * 0.08 + pulse * 0.8) * aDim;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }`;
+const LINK_FRAGMENT = `
+  varying float vAlpha;
+  void main() { gl_FragColor = vec4(0.49, 0.77, 0.96, vAlpha); }`;
+
+export function createConstellation(canvas, { loadGraph, label }) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setClearColor(0x050508, 1);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
+  camera.position.set(0, 3.2, 15);
+  camera.lookAt(0, 0, 0);
+  const sky = new THREE.Group();
+  sky.position.y = 1.4;                 // above the transcript
+  scene.add(sky);
+  const started = performance.now();
+  const now = () => (performance.now() - started) / 1000;
+
+  // ---------- the stars (one draw call) ----------
+  const starUniforms = { uTime: { value: 0 }, uLevel: { value: 0 }, uThinking: { value: 0 },
+                         uPixel: { value: 1 } };
+  const starMaterial = new THREE.ShaderMaterial({
+    uniforms: starUniforms, vertexShader: STAR_VERTEX, fragmentShader: STAR_FRAGMENT,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  const STAR_ATTRS = { position: 3, aColor: 3, aSize: 1, aPulse: 1, aSeed: 1, aNebula: 1,
+                       aBorn: 1, aGone: 1 };
+  let starCap = 0, starCount = 0;
+  const stars = new THREE.Points(new THREE.BufferGeometry(), starMaterial);
+  stars.frustumCulled = false;
+  sky.add(stars);
+
+  // ---------- the links (one draw call) ----------
+  const linkMaterial = new THREE.ShaderMaterial({
+    uniforms: { uTime: starUniforms.uTime, uThinking: starUniforms.uThinking },
+    vertexShader: LINK_VERTEX, fragmentShader: LINK_FRAGMENT,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  const LINK_ATTRS = { position: 3, aPulse: 1, aDim: 1 };
+  let linkCap = 0, linkCount = 0;
+  const lines = new THREE.LineSegments(new THREE.BufferGeometry(), linkMaterial);
+  lines.frustumCulled = false;
+  sky.add(lines);
+
+  // Memory id -> star index, and the links touching each star
+  const indexOf = new Map(), idOf = [], texts = [], nebulaOf = [];
+  const linkEnds = [], linksAt = [], linkKeys = new Set();
+
+  // Grow a geometry's buffers (doubling), keeping what's there
+  function ensure(mesh, attrs, needed, cap, perItem) {
+    if (needed <= cap) return cap;
+    const next = Math.max(needed, cap * 2, 512);
+    const geometry = mesh.geometry, fresh = new THREE.BufferGeometry();
+    for (const [name, size] of Object.entries(attrs)) {
+      const array = new Float32Array(next * perItem * size);
+      const old = geometry.getAttribute(name);
+      if (old) array.set(old.array);
+      fresh.setAttribute(name, new THREE.BufferAttribute(array, size).setUsage(THREE.DynamicDrawUsage));
+    }
+    fresh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 100);   // for pointing
+    mesh.geometry = fresh;
+    geometry.dispose();
+    return next;
+  }
+  const starAttr = (name) => stars.geometry.getAttribute(name);
+  const linkAttr = (name) => lines.geometry.getAttribute(name);
+
+  function nebulaFor(node) {
+    if ((node.importance || 3) >= 4 || node.category === "about_user") return 0;
+    const t = (node.age - NEBULA_AFTER_DAYS) / (NEBULA_FULL_DAYS - NEBULA_AFTER_DAYS);
+    return Math.max(0, Math.min(1, t));
+  }
+
+  function addStar(node, bornAt) {
+    const i = starCount++;
+    starCap = ensure(stars, STAR_ATTRS, starCount, starCap, 1);
+    const colour = new THREE.Color(node.core ? CORE_COLOUR : COLOURS[node.category] || COLOURS.other);
+    const nebula = node.core ? 0 : nebulaFor(node);
+    starAttr("aColor").setXYZ(i, colour.r, colour.g, colour.b);
+    starAttr("aSize").setX(i, node.core ? 5.5 : 0.9 + (node.importance || 3) * 0.32);
+    starAttr("aPulse").setX(i, bornAt > 0 ? bornAt : -100);
+    starAttr("aSeed").setX(i, Math.random());
+    starAttr("aNebula").setX(i, nebula);
+    starAttr("aBorn").setX(i, bornAt);
+    starAttr("aGone").setX(i, 0);
+    for (const name of Object.keys(STAR_ATTRS)) starAttr(name).needsUpdate = true;
+    stars.geometry.setDrawRange(0, starCount);
+    if (!node.core) indexOf.set(node.id, i);
+    idOf[i] = node.id;
+    texts[i] = node.text || "";
+    nebulaOf[i] = nebula;
+    linksAt[i] = [];
+    return i;
+  }
+
+  function addLink(a, b) {
+    const key = a < b ? `${a}-${b}` : `${b}-${a}`;
+    if (a === b || linkKeys.has(key)) return -1;
+    linkKeys.add(key);
+    const k = linkCount++;
+    linkCap = ensure(lines, LINK_ATTRS, linkCount, linkCap, 2);
+    linkEnds[k] = [a, b];
+    linksAt[a].push(k); linksAt[b].push(k);
+    const dim = 1 - Math.max(nebulaOf[a], nebulaOf[b]) * 0.85;
+    for (const v of [k * 2, k * 2 + 1]) {
+      linkAttr("aPulse").setX(v, -100);
+      linkAttr("aDim").setX(v, dim);
+    }
+    linkAttr("aPulse").needsUpdate = linkAttr("aDim").needsUpdate = true;
+    lines.geometry.setDrawRange(0, linkCount * 2);
+    placeLink(k);
+    linkAttr("position").needsUpdate = true;
+    return k;
+  }
+
+  function placeLink(k) {
+    const [a, b] = linkEnds[k], p = starAttr("position"), q = linkAttr("position");
+    q.setXYZ(k * 2, p.getX(a), p.getY(a), p.getZ(a));
+    q.setXYZ(k * 2 + 1, p.getX(b), p.getY(b), p.getZ(b));
+  }
+
+  function pulse(i, at) {
+    starAttr("aPulse").setX(i, at);
+    starAttr("aPulse").needsUpdate = true;
+    for (const k of linksAt[i] || []) {
+      linkAttr("aPulse").setX(k * 2, at);
+      linkAttr("aPulse").setX(k * 2 + 1, at);
+    }
+    linkAttr("aPulse").needsUpdate = true;
+  }
+
+  // ---------- the layout worker ----------
+  const worker = new Worker(new URL("./layout.js", import.meta.url));
+  worker.onmessage = ({ data }) => {
+    const p = starAttr("position");
+    p.array.set(data.positions.subarray(0, Math.min(data.positions.length, p.array.length)));
+    p.needsUpdate = true;
+    for (let k = 0; k < linkCount; k++) placeLink(k);
+    linkAttr("position").needsUpdate = true;
+  };
+
+  // ---------- the graph: once, then changes ----------
+  addStar({ core: true, id: "core" }, 0);
+  loadGraph().then((graph) => {
+    if (!graph || !graph.nodes) return;
+    const t = now();
+    graph.nodes.forEach((node, k) => addStar(node, t + 0.3 + k * 0.004));   // a gentle sweep in
+    for (const [a, b] of graph.links) {
+      if (indexOf.has(a) && indexOf.has(b)) addLink(indexOf.get(a), indexOf.get(b));
+    }
+    worker.postMessage({
+      type: "init",
+      nodes: graph.nodes.map((node) => ({ importance: node.importance, nebula: nebulaFor(node) })),
+      links: linkEnds.slice(0, linkCount),
+    });
+  }).catch(() => {});
+
+  function onMemory(kind, data) {
+    const t = now();
+    if (kind === "saved") {
+      if (indexOf.has(data.id)) return pulse(indexOf.get(data.id), t);
+      const node = { ...data, age: 0 };
+      const i = addStar(node, t);
+      const near = (data.links || []).map((id) => indexOf.get(id)).find((x) => x != null);
+      worker.postMessage({ type: "add", index: i, node: { importance: node.importance, nebula: 0 },
+                           near: near ?? null });
+      const fresh = [];
+      for (const id of data.links || []) {
+        const j = indexOf.get(id);
+        if (j != null && addLink(i, j) >= 0) fresh.push([i, j]);
+      }
+      if (fresh.length) worker.postMessage({ type: "link", links: fresh });
+      pulse(i, t);
+      pulse(0, t);
+    } else if (kind === "recalled") {
+      data.forEach((id, n) => indexOf.has(id) && pulse(indexOf.get(id), t + n * 0.09));
+    } else if (kind === "linked") {
+      const ids = data.map((id) => indexOf.get(id)).filter((x) => x != null), fresh = [];
+      for (let a = 0; a < ids.length; a++)
+        for (let b = a + 1; b < ids.length; b++)
+          if (addLink(ids[a], ids[b]) >= 0) fresh.push([ids[a], ids[b]]);
+      if (fresh.length) worker.postMessage({ type: "link", links: fresh });
+      ids.forEach((i) => pulse(i, t));
+    } else if (kind === "forgotten") {
+      const gone = data.map((id) => indexOf.get(id)).filter((x) => x != null);
+      for (const i of gone) {
+        starAttr("aGone").setX(i, t);
+        for (const k of linksAt[i]) linkAttr("aDim").setX(k * 2, 0), linkAttr("aDim").setX(k * 2 + 1, 0);
+        indexOf.delete(idOf[i]);
+      }
+      starAttr("aGone").needsUpdate = linkAttr("aDim").needsUpdate = true;
+      worker.postMessage({ type: "remove", indices: gone });
+    }
+  }
+
+  // ---------- state and voice ----------
+  let state = "idle", level = 0, spin = 0;
+  const targets = { idle: [0, 15, 0.05], listening: [0, 12.5, 0.04],
+                    thinking: [1, 14, 0.16], speaking: [0.25, 13.5, 0.07] };
+
+  // ---------- pointing at a star shows what it is ----------
+  const raycaster = new THREE.Raycaster();
+  raycaster.params.Points.threshold = 0.22;
+  const pointer = new THREE.Vector2(9, 9);
+  let pointerAt = null;
+  window.addEventListener("pointermove", (event) => {
+    if (event.target !== canvas) { pointerAt = null; return; }
+    pointerAt = [event.clientX, event.clientY];
+    pointer.set((event.clientX / innerWidth) * 2 - 1, -(event.clientY / innerHeight) * 2 + 1);
+  });
+  function updateLabel() {
+    if (!pointerAt || !label) { if (label) label.classList.add("hidden"); return; }
+    raycaster.setFromCamera(pointer, camera);
+    const t = now();
+    const hit = raycaster.intersectObject(stars).find((h) =>
+      h.index > 0 && h.index < starCount && starAttr("aGone").getX(h.index) === 0 &&
+      starAttr("aBorn").getX(h.index) < t);
+    if (!hit) { label.classList.add("hidden"); canvas.style.cursor = ""; return; }
+    label.textContent = texts[hit.index];
+    label.style.left = `${pointerAt[0] + 14}px`;
+    label.style.top = `${pointerAt[1] + 10}px`;
+    label.classList.remove("hidden");
+    canvas.style.cursor = "default";
+  }
+
+  // ---------- drawing ----------
+  function resize() {
+    const ratio = Math.min(devicePixelRatio || 1, 2);
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(innerWidth, innerHeight, false);
+    starUniforms.uPixel.value = ratio;
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  let frame = 0;
+  renderer.setAnimationLoop(() => {
+    const t = now(), [thinking, distance, speed] = targets[state] || targets.idle;
+    starUniforms.uTime.value = t;
+    starUniforms.uThinking.value += (thinking - starUniforms.uThinking.value) * 0.05;
+    starUniforms.uLevel.value += (level - starUniforms.uLevel.value) * 0.3;
+    camera.position.z += (distance - camera.position.z) * 0.03;
+    spin += ((speed) - spin) * 0.03;
+    sky.rotation.y += spin * 0.016;
+    if (++frame % 4 === 0) updateLabel();
+    renderer.render(scene, camera);
+  });
+
+  return {
+    setState(name) { state = name; },
+    setLevel(bass, mid = 0) { level = Math.min(1, bass * 0.8 + mid * 0.4); },
+    onMemory,
+    onTool() { pulse(0, now()); },
+  };
+}

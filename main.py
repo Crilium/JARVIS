@@ -297,6 +297,7 @@ def ask_claude(user_input, note="", full_model=False):
                 reply.add(item[1])
             elif item[0] == "step":
                 exposure.saw(item[1])    # Claude is using a tool (its own or ours)
+                face.tool(item[1])
             elif item[0] == "tool":
                 _, name, args, answer = item
                 if reply.interrupted:    # don't start anything new after a "stop"
@@ -460,6 +461,7 @@ def ask_gemma(user_input, note=""):
             for call in calls:
                 fn = call.get("function", {})
                 name, args = fn.get("name", ""), fn.get("arguments") or {}
+                face.tool(name)
                 result = guard(name, args, exposure) or run_action(name, args)
                 exposure.saw(name)
                 conversation.append({"role": "tool", "tool_name": name, "content": result})
@@ -702,8 +704,15 @@ settings.register(
     lambda v: setattr(logfile, "LOG_CONVERSATIONS", v))
 settings.register(
     "show_orb",
-    "Show the orb window as JARVIS's face (takes effect next time he starts).",
+    "Terminal mode only: show the orb window as JARVIS's face (takes effect next time "
+    "he starts).",
     "bool", lambda: SHOW_ORB, _set_global("SHOW_ORB"))
+settings.register(
+    "face",
+    "JARVIS's face in the app window: constellation = his memories as stars that "
+    "light up as he remembers and learns; orb = the particle orb. Takes effect when "
+    "the window is reopened.",
+    "choice", lambda: FACE, _set_global("FACE"), choices=["constellation", "orb"])
 settings.register(
     "show_moods",
     "Print the mood tags under each reply on screen.",
@@ -1075,6 +1084,7 @@ INTERVIEW_AT_START = False   # set by first_run
 
 
 SHOW_ORB = True   # setting show_orb
+FACE = "constellation"   # setting face (the app window's face)
 
 
 def start_orb():
