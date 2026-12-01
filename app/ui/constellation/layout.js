@@ -1,130 +1,71 @@
-// Force layout for the memory constellation, run off the main thread.
+// The lattice: where each memory sits round JARVIS's HUD.
 //
-// Node 0 is JARVIS's core, fixed at the centre. Every memory is pulled to its own
-// distance from the core (important ones closer, faded old ones out in the
-// nebula), pushed away from the others, and held to the memories it's really
-// linked to. Positions are posted back while the layout is still moving; once it
-// settles the worker goes quiet until something changes.
+// Memories make a 3D cloud round him: layers of shells, one inside the next,
+// with each memory scattered a little so it looks like a cloud, not a ball. The
+// most important ones sit in the inner layers, old faded ones in the outer
+// layers. Within a layer, memories of the same kind sit together. Each memory
+// is joined to its nearest neighbours, which draws the lattice through the cloud.
 
-let n = 0, cap = 0;
-let pos = new Float32Array(0), vel = new Float32Array(0);
-let radius = new Float32Array(0), alive = new Uint8Array(0);
-let links = [];            // [a, b] index pairs
-let heat = 0, running = false, repulsion = 0.02;
+const FIRST_SHELL = 3.9;    // just outside the HUD's rings
+const LAST_SHELL = 7.0;     // the outermost layer
+const SHELLS = 6;
+const NEIGHBOURS = 2;       // lines from each memory to its nearest ones
+const KINDS = ["about_user", "people", "projects", "preference", "conversation", "other"];
+const GOLDEN = Math.PI * (3 - Math.sqrt(5));
 
-const EXACT_LIMIT = 700;   // up to this many memories: every pair repels exactly
-const SAMPLES = 48;        // beyond it: each node repels this many random others
+// A steady "random" number from 0 to 1 for a memory, so it keeps its place
+const scatter = (i, salt) => { const x = Math.sin(i * 12.9898 + salt * 78.233) * 43758.5453; return x - Math.floor(x); };
 
-function grow(need) {
-  if (need <= cap) return;
-  const next = Math.max(need, cap * 2, 256);
-  const p = new Float32Array(next * 3); p.set(pos); pos = p;
-  const v = new Float32Array(next * 3); v.set(vel); vel = v;
-  const r = new Float32Array(next); r.set(radius); radius = r;
-  const a = new Uint8Array(next); a.set(alive); alive = a;
-  cap = next;
-}
+// items: [{ index, importance, nebula, category }] for every memory still shown.
+// Returns { positions: Map(index -> [x, y, z]), edges: [[a, b], ...] }.
+export function latticeLayout(items) {
+  const rank = (m) => (m.nebula > 0.5 ? 10 : 0) - (m.importance || 3);
+  const order = [...items].sort((a, b) => rank(a) - rank(b) || a.index - b.index);
+  const radii = Array.from({ length: SHELLS }, (_, s) => FIRST_SHELL + ((LAST_SHELL - FIRST_SHELL) * s) / (SHELLS - 1));
+  // Bigger layers hold more, so the cloud fills evenly however many memories there are
+  const weight = radii.reduce((sum, r) => sum + r * r, 0);
 
-function targetRadius(node) {
-  // importance 5 -> close to the core; nebula -> the outer shell
-  return 1.7 + (5 - (node.importance || 3)) * 0.42 + (node.nebula || 0) * 2.6;
-}
+  const positions = new Map(), placed = [];
+  let next = 0;
+  radii.forEach((r, s) => {
+    const count = s === SHELLS - 1 ? order.length - next : Math.round((order.length * r * r) / weight);
+    const shell = order.slice(next, next + count);
+    next += shell.length;
+    const kind = (m) => { const k = KINDS.indexOf(m.category); return k < 0 ? KINDS.length : k; };
+    shell.sort((a, b) => kind(a) - kind(b) || a.index - b.index);
+    shell.forEach((m, k) => {
+      // spread evenly over the shell (a spiral from top to bottom), then scatter a little
+      const y = 1 - (2 * (k + 0.5)) / shell.length;
+      const round = Math.sqrt(1 - y * y), angle = k * GOLDEN + s * 0.7;
+      const out = r + (scatter(m.index, 1) - 0.5) * 0.9;
+      const at = [Math.cos(angle) * round * out, y * out * 0.82, Math.sin(angle) * round * out];
+      positions.set(m.index, at);
+      placed.push({ index: m.index, at });
+    });
+  });
 
-function place(i, node, near) {
-  radius[i] = targetRadius(node);
-  alive[i] = 1;
-  let x, y, z;
-  if (near != null && alive[near]) {     // start next to what it's linked to
-    x = pos[near * 3] + (Math.random() - 0.5) * 0.6;
-    y = pos[near * 3 + 1] + (Math.random() - 0.5) * 0.6;
-    z = pos[near * 3 + 2] + (Math.random() - 0.5) * 0.6;
-  } else {                               // otherwise somewhere on its shell
-    const u = Math.random() * 2 - 1, t = Math.random() * Math.PI * 2;
-    const s = Math.sqrt(1 - u * u) * radius[i];
-    x = s * Math.cos(t); y = u * radius[i] * 0.7; z = s * Math.sin(t);
-  }
-  pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z;
-  vel[i * 3] = vel[i * 3 + 1] = vel[i * 3 + 2] = 0;
-}
-
-function repel(i, j, scale) {
-  const dx = pos[i * 3] - pos[j * 3], dy = pos[i * 3 + 1] - pos[j * 3 + 1],
-        dz = pos[i * 3 + 2] - pos[j * 3 + 2];
-  const d2 = dx * dx + dy * dy + dz * dz + 0.05;
-  const f = (repulsion * scale) / d2;
-  vel[i * 3] += dx * f; vel[i * 3 + 1] += dy * f; vel[i * 3 + 2] += dz * f;
-}
-
-function tick() {
-  const k = Math.min(1, heat * 3);
-  repulsion = 0.5 / Math.max(20, n);    // the same overall push however many memories
-  for (let i = 1; i < n; i++) {
-    if (!alive[i]) continue;
-    // repulsion
-    if (n <= EXACT_LIMIT) {
-      for (let j = 1; j < n; j++) if (j !== i && alive[j]) repel(i, j, 1);
-    } else {
-      const scale = n / SAMPLES;
-      for (let s = 0; s < SAMPLES; s++) {
-        const j = 1 + Math.floor(Math.random() * (n - 1));
-        if (j !== i && alive[j]) repel(i, j, scale);
+  // Join each memory to its nearest neighbours (or to the next one along, if there are very many)
+  const edges = [], seen = new Set();
+  const join = (a, b) => {
+    const key = a < b ? `${a}-${b}` : `${b}-${a}`;
+    if (a !== b && !seen.has(key)) { seen.add(key); edges.push([a, b]); }
+  };
+  if (placed.length > 2500) {
+    for (let k = 1; k < placed.length; k++) join(placed[k - 1].index, placed[k].index);
+  } else {
+    for (const p of placed) {
+      const near = [];
+      for (const q of placed) {
+        if (q === p) continue;
+        const d = (p.at[0] - q.at[0]) ** 2 + (p.at[1] - q.at[1]) ** 2 + (p.at[2] - q.at[2]) ** 2;
+        if (near.length < NEIGHBOURS || d < near[near.length - 1][0]) {
+          near.push([d, q.index]);
+          near.sort((x, y) => x[0] - y[0]);
+          if (near.length > NEIGHBOURS) near.pop();
+        }
       }
-    }
-    // each memory keeps to its own distance from the core
-    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
-    const r = Math.sqrt(x * x + y * y + z * z) || 0.001;
-    const pull = (radius[i] - r) * 0.06;
-    vel[i * 3] += (x / r) * pull; vel[i * 3 + 1] += (y / r) * pull * 1.4;
-    vel[i * 3 + 2] += (z / r) * pull;
-    vel[i * 3 + 1] -= y * 0.004;         // flatten into a gentle disc
-  }
-  // real links hold memories together
-  for (const [a, b] of links) {
-    if (!alive[a] || !alive[b]) continue;
-    for (let c = 0; c < 3; c++) {
-      const d = pos[b * 3 + c] - pos[a * 3 + c];
-      const f = d * 0.012;
-      if (a !== 0) vel[a * 3 + c] += f;
-      if (b !== 0) vel[b * 3 + c] -= f;
+      for (const [, j] of near) join(p.index, j);
     }
   }
-  for (let i = 1; i < n; i++) {
-    for (let c = 0; c < 3; c++) {
-      vel[i * 3 + c] = Math.max(-0.3, Math.min(0.3, vel[i * 3 + c] * 0.82));
-      pos[i * 3 + c] += vel[i * 3 + c] * k;
-    }
-  }
+  return { positions, edges };
 }
-
-function loop() {
-  running = true;
-  tick();
-  const copy = pos.slice(0, n * 3);
-  postMessage({ positions: copy, count: n }, [copy.buffer]);
-  heat *= 0.985;
-  if (heat > 0.004) setTimeout(loop, 33);
-  else running = false;
-}
-
-onmessage = ({ data: m }) => {
-  if (m.type === "init") {               // the whole graph, once
-    n = m.nodes.length + 1;
-    grow(n);
-    alive[0] = 1;                        // the core
-    m.nodes.forEach((node, k) => place(k + 1, node, null));
-    links = m.links.slice();
-    heat = 1;
-  } else if (m.type === "add") {         // a new memory
-    grow(m.index + 1);
-    n = Math.max(n, m.index + 1);
-    place(m.index, m.node, m.near);
-    heat = Math.max(heat, 0.35);
-  } else if (m.type === "link") {        // new connections
-    links.push(...m.links);
-    heat = Math.max(heat, 0.25);
-  } else if (m.type === "remove") {      // forgotten
-    for (const i of m.indices) alive[i] = 0;
-    heat = Math.max(heat, 0.15);
-  }
-  if (!running) loop();
-};

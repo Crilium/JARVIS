@@ -263,38 +263,13 @@ class AppServer:
         from jarvis import widgets
         return {"result": widgets.close(str(body.get("id", "")))}
 
-    def api_app_rect(self, body):
-        """Where an app widget's body is on the page, so the docked app follows it."""
+    def api_widget_boxes(self, body):
+        """The page says where its widgets are; it hears back where the app widgets
+        are, so both kinds can snap to each other."""
         from jarvis import widgets
-        try:
-            box = tuple(float(body[k]) for k in ("x", "y", "w", "h", "scale"))
-        except (KeyError, TypeError, ValueError):
-            return {"error": "Bad box."}
-        widgets.place_app(str(body.get("id", "")), box)
-        return {"ok": True}
-
-    def api_app_follow(self, body):
-        """A drag or resize of an app widget started: the app follows the mouse."""
-        from jarvis import docking
-        try:
-            plan = {k: float(body[k]) for k in ("x", "y", "w", "h", "mx", "my", "scale",
-                                                "min_x", "max_x", "min_y", "max_y",
-                                                "min_w", "min_h")}
-        except (KeyError, TypeError, ValueError):
-            return {"error": "Bad plan."}
-        plan["mode"] = "resize" if body.get("mode") == "resize" else "move"
-        docking.follow_mouse(str(body.get("id", "")), plan)
-        return {"ok": True}
-
-    def api_app_hold(self, body):
-        """A picture of a docked app, to show while its widget is dragged."""
-        from jarvis import docking
-        return {"image": docking.hold(str(body.get("id", "")))}
-
-    def api_app_hide(self, body):
-        from jarvis import docking
-        docking.hide(str(body.get("id", "")))
-        return {"ok": True}
+        if "page" in body:
+            widgets.set_boxes(body.get("page"), body.get("size"))
+        return widgets.boxes("app")
 
     def api_system(self, _):
         import psutil
@@ -321,15 +296,11 @@ class AppServer:
 
     def api_notes(self, body):
         """Read the notepad, or save it when the page sends text."""
-        path = profile.data_file("notes.txt")
+        from jarvis import widgets
         if "text" in body:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(str(body["text"])[:100_000])
+            widgets.save_notes(body["text"])
             return {"ok": True}
-        if not os.path.isfile(path):
-            return {"text": ""}
-        with open(path, encoding="utf-8") as f:
-            return {"text": f.read()}
+        return {"text": widgets.read_notes()}
 
     def api_memory_graph(self, _):
         """Every memory and link, once, for the constellation face (changes then

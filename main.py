@@ -16,9 +16,9 @@ import sys
 import threading
 import time
 
-from jarvis import (agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance, memory,
-                    permissions, profile, router, routines, settings, skills, tools, voice,
-                    widgets)
+from jarvis import (agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance,
+                    learner, loop_guard, memory, permissions, profile, router, routines, settings,
+                    skills, telegram, tools, voice, widgets)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -146,6 +146,15 @@ MAYBE_NOT_FOR_YOU = (
     "isn't meant for you, reply with exactly [not for me].)\n")
 
 
+LAST_REPLY = ""     # the text of JARVIS's last full reply (sent back to the phone)
+CHANNEL = None      # "phone" while answering a message from the phone (telegram.py)
+
+
+def speaking():
+    """Replies are spoken aloud (not while answering the phone: you're not here)."""
+    return SPEAK_REPLIES and CHANNEL is None
+
+
 class Reply:
     """Prints and speaks a reply as it's written. pause() finishes the current
     sentence aloud before JARVIS acts or asks a question. The first few words are
@@ -155,7 +164,7 @@ class Reply:
     def __init__(self):
         self.text = ""
         self.display = voice.EmotionFilter()    # hides [mood] tags from the screen
-        self.speaker = voice.StreamingSpeaker() if SPEAK_REPLIES else None
+        self.speaker = voice.StreamingSpeaker() if speaking() else None
         self.started = False
         self.held = ""             # words held back while deciding
         self.deciding = True
@@ -207,12 +216,14 @@ class Reply:
             self.started = False
         if self.speaker:
             self.speaker.finish()
-            self.speaker = voice.StreamingSpeaker() if SPEAK_REPLIES else None
+            self.speaker = voice.StreamingSpeaker() if speaking() else None
 
     def close(self):
         """Finish the reply. Returns the signal, if the brain sent one."""
+        global LAST_REPLY
         self.pause()
         logfile.replied(self.signal or self.text)
+        LAST_REPLY = "" if self.signal else voice.strip_emotions(self.text).strip()
         if self.interrupted and not self.signal:
             print("(Stopped - go ahead.)\n")
             return "interrupted"
@@ -236,15 +247,16 @@ def run_action(name, args):
     return result
 
 
-def ask_jarvis(user_input, uncertain=False, full_model=False):
+def ask_jarvis(user_input, uncertain=False, full_model=False, note=""):
     """One request. uncertain = JARVIS wasn't addressed by name, so the brain also
     judges whether it was meant for him. full_model = skip model routing (routines,
-    the interview). Returns a signal ("ignored", "go on") or None. If JARVIS
-    borrowed the real mouse, he gives it back at the end."""
+    the interview). note = context for the brain only (e.g. "sent from the phone").
+    Returns a signal ("ignored", "go on") or None. If JARVIS borrowed the real
+    mouse, he gives it back at the end."""
     global BUSY_WITH
     tools.LAST_USER_TEXT = user_input
     face.state("thinking")
-    note = MAYBE_NOT_FOR_YOU if uncertain else ""
+    note += MAYBE_NOT_FOR_YOU if uncertain else ""
     desktop.start_request()
     BUSY_WITH = "working on a request"
     try:
@@ -254,7 +266,7 @@ def ask_jarvis(user_input, uncertain=False, full_model=False):
             except agent.AgentError as error:
                 print(f"\n(Claude agent unavailable: {error} Answering with Gemma.)")
                 log.warning("Claude agent unavailable, using Gemma: %s", error)
-        return ask_gemma(user_input, note)
+        return ask_gemma(user_input, note, learn=not full_model)
     finally:
         BUSY_WITH = None
         desktop.end_request()
@@ -358,6 +370,7 @@ def _ask_claude(user_input, note="", full_model=False):
     model = pick_model(user_input, full_model)
     plan_ok = False                      # the user approved this request's whole plan
     exposure = Exposure()                # outside/private content read so far
+    loops = loop_guard.LoopGuard()       # stops the same call repeating endlessly
     try:
         for item in brain.ask(note + with_reminders(user_input, claude_mind)):
             if reply.interrupted:
@@ -388,9 +401,10 @@ def _ask_claude(user_input, note="", full_model=False):
                          "message": "The user said no, so it was not done. Briefly "
                                     "acknowledge it; don't try another way."}))
                 else:
-                    refusal = guard(name, args, exposure)
+                    refusal = loops.check(name, args) or guard(name, args, exposure)
                     answer.put(refusal or run_action(name, args))
                     exposure.saw(name)
+                    exposure.remembered |= name == "remember"
     finally:
         signal = reply.close()
         log.info("Model: %s -> answered by %s", model,
@@ -399,7 +413,17 @@ def _ask_claude(user_input, note="", full_model=False):
     conversation.extend([{"role": "user", "content": user_input},
                          {"role": "assistant", "content": reply.text}])
     gemma.trim(conversation)
+    if not full_model:                   # routines and the interview aren't the user talking
+        learn_from(user_input, reply.text, signal, exposure)
     return signal
+
+
+def learn_from(user_input, reply_text, signal, exposure):
+    """Let the local model pick out lasting facts from this exchange in the
+    background (setting auto_remember, learner.py). Never after outside content
+    was read (it could plant "facts"), or when the brain saved a memory itself."""
+    if signal is None and not exposure.untrusted and not exposure.remembered:
+        learner.learn_from(user_input, voice.strip_emotions(reply_text))
 
 
 def approve_plan(steps, answer):
@@ -428,6 +452,7 @@ class Exposure:
         self.untrusted = False          # read any outside content
         self.private = False            # read anything private
         self.since_plan = False         # read outside content since a plan was approved
+        self.remembered = False         # the brain saved a memory itself
 
     def saw(self, tool_name):
         kind = agent.tool_kind(tool_name)
@@ -499,8 +524,9 @@ def guard(name, args, exposure):
             "inside outside content; don't try again.")
 
 
-def ask_gemma(user_input, note=""):
-    """Gemma answers, running any PC actions he asks for, then replies."""
+def ask_gemma(user_input, note="", learn=True):
+    """Gemma answers, running any PC actions he asks for, then replies.
+    learn = the user is talking (not a routine), so auto_remember may run."""
     if len(conversation) == 1 or "WORKING MEMORY" not in conversation[0]["content"]:
         # new conversation (or she's taking over from Claude): load her working memory
         conversation[0]["content"] = instructions(gemma.MEMORY_BUDGET, gemma_mind)
@@ -510,6 +536,7 @@ def ask_gemma(user_input, note=""):
     gemma.trim(conversation)
     reply = Reply()
     exposure = Exposure()                # outside/private content read so far
+    loops = loop_guard.LoopGuard()       # stops the same call repeating endlessly
     try:
         for _ in range(MAX_ACTIONS_PER_REQUEST):
             calls, said = [], ""
@@ -531,10 +558,15 @@ def ask_gemma(user_input, note=""):
                 fn = call.get("function", {})
                 name, args = fn.get("name", ""), fn.get("arguments") or {}
                 face.tool(name)
-                result = guard(name, args, exposure) or run_action(name, args)
+                result = (loops.check(name, args) or guard(name, args, exposure)
+                          or run_action(name, args))
                 exposure.saw(name)
+                exposure.remembered |= name == "remember"
                 conversation.append({"role": "tool", "tool_name": name, "content": result})
-        return reply.close()
+        signal = reply.close()
+        if learn:
+            learn_from(user_input, reply.text, signal, exposure)
+        return signal
     except gemma.GemmaError as error:
         log.warning("Gemma failed: %s", error)
         del conversation[start:]          # forget the failed question
@@ -554,7 +586,9 @@ def say(text):
     text = profile.personalize(text)              # "sir" -> what the user likes
     face.said(voice.strip_emotions(text))
     face.said_done()
-    if SPEAK_REPLIES:
+    if CHANNEL == "phone":
+        telegram.send(text)                       # you're on the phone, not here
+    elif SPEAK_REPLIES:
         voice.speak(text)
 
 
@@ -568,6 +602,12 @@ def ask_aloud(question, hint=""):
     """Ask the user something out loud and return their answer (spoken or typed)."""
     question = profile.personalize(question)
     print(f"\nJARVIS: {question}{' ' + hint if hint else ''}")
+    if CHANNEL == "phone":                        # ask by message, wait for the reply
+        face.said(voice.strip_emotions(question))
+        face.said_done()
+        answer = telegram.ask(question + (f" {hint}" if hint else ""))
+        print(f"You (phone): {answer or '(no answer)'}")
+        return answer
     say(question)
     answer = ""
     if SPEAK_REPLIES or typed.empty():
@@ -590,6 +630,8 @@ def notify(message):
     message = profile.personalize(message)
     print(f"\nJARVIS: {voice.strip_emotions(message)}\n")
     say(message)
+    if telegram.ALERTS and CHANNEL is None:
+        telegram.send(message)                    # setting phone_alerts
 
 
 tools.CONFIRM = confirm
@@ -728,6 +770,34 @@ settings.register(
     "'what skills do you have?'",
     "bool", lambda: skills.ENABLED, lambda v: setattr(skills, "ENABLED", v))
 settings.register(
+    "auto_remember",
+    "After each conversation, the local model (on this PC) picks out lasting facts "
+    "about the user that JARVIS didn't save himself, and remembers them. Uses the "
+    "graphics card for a few minutes afterwards. 'Remember things automatically' -> on.",
+    "bool", lambda: learner.ENABLED, lambda v: setattr(learner, "ENABLED", v))
+def _set_phone_messages(value):
+    telegram.ENABLED = value
+    if value:
+        telegram.start(events)    # in case it wasn't running yet
+
+
+settings.register(
+    "phone_messages",
+    "Let the user message JARVIS from their phone (a private Telegram bot, set up "
+    "once with extras\\set_telegram.py). Replies and yes/no questions go back by "
+    "message. OFF = phone messages are ignored.",
+    "bool", lambda: telegram.ENABLED, _set_phone_messages)
+settings.register(
+    "phone_alerts",
+    "Also send JARVIS's routines (morning briefing, email checks) and alerts (timers, "
+    "reminders) to the user's phone, so they reach them away from the PC.",
+    "bool", lambda: telegram.ALERTS, lambda v: setattr(telegram, "ALERTS", v))
+settings.register(
+    "semantic_memory",
+    "Also search memories by meaning, not just by words, so 'my motor' finds the car. "
+    "Needs the small nomic-embed-text model in Ollama; without it, words only.",
+    "bool", lambda: memory.SEMANTIC, lambda v: setattr(memory, "SEMANTIC", v))
+settings.register(
     "curiosity",
     "How many questions a day JARVIS may ask on his own about things the user "
     "mentioned (how the interview went...), at quiet moments. 0 = never. 'Stop asking "
@@ -825,6 +895,12 @@ settings.register(
     "How many minutes before a calendar event JARVIS reminds the user (0 = no reminders).",
     "number", lambda: routines.REMINDER_MINUTES,
     lambda v: setattr(routines, "REMINDER_MINUTES", int(v)), low=0, high=60)
+settings.register(
+    "email_watch_minutes",
+    "How often JARVIS checks for new emails and speaks up about important ones as they "
+    "arrive (0 = off; the scheduled email checks still run).",
+    "number", lambda: routines.EMAIL_WATCH_MINUTES,
+    lambda v: setattr(routines, "EMAIL_WATCH_MINUTES", int(v)), low=0, high=60)
 settings.register(
     "barge_in",
     "Let the user interrupt JARVIS while he's talking by saying 'JARVIS', 'stop', "
@@ -1025,8 +1101,12 @@ def run_event(event):
         logfile.log.info("Running routine %s", name)
         if name == "morning briefing":
             task += question_for("the morning briefing")
-        return ask_jarvis(ROUTINE_NOTE.format(name=name, task=task),
-                          full_model=True) or "done"
+        outcome = ask_jarvis(ROUTINE_NOTE.format(name=name, task=task), full_model=True)
+        if telegram.ALERTS and outcome is None and LAST_REPLY:
+            telegram.send(LAST_REPLY)            # setting phone_alerts
+        return outcome or "done"
+    if kind == "phone":
+        return phone_request(event[1])
     if kind == "curious":
         asking = question_for("a quiet moment after a conversation")
         if not asking:
@@ -1034,6 +1114,36 @@ def run_event(event):
         print("\n(Asking something I've been wondering about)")
         return ask_jarvis(CURIOUS_NOTE + asking, full_model=True) or "done"
     return "quiet"
+
+
+PHONE_NOTE = ("(Sent by the user as a text message from their phone: they're away from "
+              "the PC. Your reply is sent back as a message, so it may be a little "
+              "longer than a spoken one, but still no markdown.)\n")
+
+
+def phone_request(text):
+    """A message from the user's phone (telegram.py): answer it like a typed
+    request, with the reply and any yes/no questions going back by message."""
+    global CHANNEL
+    if not telegram.ready():
+        log.info("Phone message not answered (phone messages off or private mode)")
+        return "quiet"
+    print(f"You (phone): {text}")
+    logfile.heard(text, "phone")
+    face.heard(text)
+    CHANNEL = "phone"
+    try:
+        outcome = ask_jarvis(text, note=PHONE_NOTE)
+        if outcome is None and LAST_REPLY:
+            telegram.send(LAST_REPLY)
+        elif outcome == "quiet":
+            telegram.send("Nothing to report, sir.")
+    except Exception:
+        log.exception("Problem answering a phone message")
+        telegram.send("Sorry, sir, something went wrong with that one.")
+    finally:
+        CHANNEL = None
+    return "quiet"                       # nobody here to listen for a follow-up
 
 
 CURIOUS_NOTE = ("(Nobody asked you anything: you're speaking up on your own. Open "
@@ -1150,6 +1260,9 @@ atexit.register(shutdown)
 def power_down_jarvis():
     """Tool: the brain decided the user wants JARVIS himself to close."""
     global POWERING_DOWN
+    if CHANNEL == "phone":
+        return ("Not done: JARVIS can't be switched off by phone message, because "
+                "nobody could start him again from there. Tell the user so.")
     POWERING_DOWN = True
     logfile.log.info("Powering down (asked in conversation)")
     return "JARVIS will close as soon as you finish this reply. Say a brief goodbye."
@@ -1311,6 +1424,7 @@ def start_engines(ask_about_mic=True):
         names = " and ".join(f"your {label}" for label in finished[:3])
         say(f"While I was away, {names} finished, sir.")
     routines.start(events)   # morning briefing, email checks, meeting reminders...
+    telegram.start(events)   # messages from the phone, once set up (telegram.py)
     threading.Thread(target=_watch_for_quiet, name="fresh-session", daemon=True).start()
 
 

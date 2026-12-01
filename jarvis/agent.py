@@ -52,11 +52,12 @@ UNTRUSTED_SOURCES = {
     "WebFetch", "WebSearch", "Read", "Grep",
     "gmail_read", "gmail_search", "calendar_events",
     "look_at_screen", "look_at_window", "list_controls", "operate_app",
+    "notes_read",            # the notepad may hold text pasted from anywhere
 }
 # Tools whose results are PRIVATE (could be leaked by a web request afterwards)
 PRIVATE_SOURCES = {
     "Read", "Grep", "gmail_read", "gmail_search", "calendar_events",
-    "look_at_screen", "look_at_window", "recall", "list_memories",
+    "look_at_screen", "look_at_window", "recall", "list_memories", "notes_read",
 }
 
 

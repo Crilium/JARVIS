@@ -42,6 +42,14 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
+@pytest.fixture(autouse=True)
+def _no_meaning_search(monkeypatch):
+    """Quick tests never call Ollama for memory embeddings (tests that check
+    meaning search turn it back on with a fake)."""
+    from jarvis import memory
+    monkeypatch.setattr(memory, "SEMANTIC", False)
+
+
 @pytest.fixture
 def fresh_memory(tmp_path, monkeypatch):
     """An empty memory database for one test."""

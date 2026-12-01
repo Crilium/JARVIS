@@ -10,7 +10,8 @@ about 1 MB, keeping the last 3 files.
 
 Privacy: what you say is NOT written to the log unless the log_conversations
 setting is on (handy when tracking down a misunderstanding); otherwise only the
-fact that you said something, and its length.
+fact that you said something, and its length. Passwords, API keys and tokens
+are hidden from every line (redact.py).
 """
 
 import logging
@@ -37,7 +38,8 @@ def setup():
     os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
     handler = logging.handlers.RotatingFileHandler(
         LOG_FILE, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
+    from .redact import LogFormatter      # hides passwords, keys and tokens
+    handler.setFormatter(LogFormatter("%(asctime)s %(levelname)-7s %(message)s"))
     log.addHandler(handler)
     log.setLevel(logging.INFO)
     log.propagate = False

@@ -21,13 +21,16 @@ const SPOTS = {
   media:  { x: 0.40, y: 0.66, w: 280, h: 140 },
   notes:  { x: 0.30, y: 0.14, w: 320, h: 300 },
   host:   { x: 0.36, y: 0.20, w: 340, h: 260 },
-  app:    { x: 0.22, y: 0.10, w: 900, h: 600 },
 };
 
-export function initWidgets(api) {
+// Two views: "free" (widgets float where you put them) and "focus" (one widget
+// fills the window and the dock switches between them; JARVIS waits in the corner).
+export function initWidgets(api, { onCorner } = {}) {
   const layer = $("widgets");
   const open = new Map();        // id -> { el, stop }
   let top = 10;
+  let view = localStorage.getItem("view") === "focus" ? "focus" : "free";
+  let focused = null;            // the widget shown in the focus view
 
   // ---------- the dock ----------
   DOCK.forEach((kind, i) => {
@@ -36,27 +39,84 @@ export function initWidgets(api) {
     b.innerHTML = svg(ICONS[kind]);
     b.title = kind.charAt(0).toUpperCase() + kind.slice(1);
     b.dataset.kind = kind;
-    b.addEventListener("click", () => api(open.has(kind) ? "widget_close" : "widget_open", { id: kind }));
+    b.addEventListener("click", () => {
+      if (view === "focus" && open.has(kind) && focused !== kind) return focus(kind);
+      api(open.has(kind) ? "widget_close" : "widget_open", { id: kind });
+    });
     $("dock").append(b);
   });
-  const markDock = () => document.querySelectorAll("#dock button").forEach(
-    (b) => b.classList.toggle("on", open.has(b.dataset.kind)));
+  const markDock = () => document.querySelectorAll("#dock button").forEach((b) => {
+    b.classList.toggle("on", open.has(b.dataset.kind));
+    b.classList.toggle("focused", view === "focus" && focused === b.dataset.kind);
+  });
+
+  // ---------- the views ----------
+  const pageIds = () => [...open.keys()].filter((id) => open.get(id).el);
+  function applyView() {
+    if (view === "focus" && !open.has(focused)) focused = pageIds().at(-1) || null;
+    document.body.classList.toggle("view-focus", view === "focus");
+    for (const [id, w] of open) if (w.el) w.el.classList.toggle("focused", id === focused);
+    const button = $("view");
+    if (button) {
+      button.classList.toggle("on", view === "focus");
+      button.title = view === "focus" ? "Free view: widgets float" : "Focus view: one widget at a time";
+    }
+    markDock();
+    markFace();
+    report();
+  }
+  function focus(id) {
+    focused = id;
+    const widget = open.get(id);
+    if (widget && widget.el) bringToFront(widget.el);
+    applyView();
+  }
+  if ($("view")) $("view").addEventListener("click", () => {
+    view = view === "focus" ? "free" : "focus";
+    localStorage.setItem("view", view);
+    applyView();
+  });
 
   // ---------- placing and moving ----------
   function place(el, id, kind) {
     const saved = JSON.parse(localStorage.getItem(`widget:${id}`) || "null");
     const spot = SPOTS[kind] || SPOTS.host;
-    const offset = kind === "host" || kind === "app" ? (open.size % 5) * 28 : 0;
+    const offset = kind === "host" ? (open.size % 5) * 28 : 0;
     const W = Math.max(innerWidth, 720), H = Math.max(innerHeight, 560);   // 0 while hidden
     const box = saved || { x: spot.x * W + offset, y: spot.y * H + offset, w: spot.w, h: spot.h };
     box.w = Math.max(200, Math.min(box.w, W - 20));
     box.h = Math.max(110, Math.min(box.h, H - 160));
     box.x = Math.max(0, Math.min(box.x, W - box.w));
     box.y = Math.max(56, Math.min(box.y, H - box.h - 100));
-    Object.assign(el.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px` });
+    setBox(el, [box.x, box.y, box.w, box.h]);
   }
-  const remember = (el, id) => el.offsetWidth && localStorage.setItem(`widget:${id}`, JSON.stringify(
-    { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }));
+  const setBox = (el, [x, y, w, h]) => Object.assign(el.style,
+    { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+  const boxOf = (el) => [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight];
+  const remember = (el, id, [x, y, w, h] = boxOf(el)) => w && localStorage.setItem(
+    `widget:${id}`, JSON.stringify({ x, y, w, h }));
+
+  // Tell JARVIS where the page's widgets are; hear back where the app widgets are
+  let appBoxes = {};
+  const report = () => {
+    const page = {};
+    for (const [id, w] of open) {
+      if (w.el && !w.el.classList.contains("closing") && w.el.offsetWidth) page[id] = boxOf(w.el);
+    }
+    return api("widget_boxes", { page, size: [innerWidth, innerHeight] })
+      .then((boxes) => { if (boxes && !boxes.error) appBoxes = boxes; });
+  };
+  addEventListener("resize", () => { clearTimeout(report.timer); report.timer = setTimeout(report, 300); });
+  const othersThan = (el) => [...[...open.values()].filter((w) => w.el && w.el !== el).map((w) => boxOf(w.el)),
+                               ...Object.values(appBoxes)];
+
+  // The outline that shows where a widget will snap to when it's let go
+  const preview = el("div", "snap-preview hidden");
+  layer.append(preview);
+  const showPreview = (box) => {
+    preview.classList.toggle("hidden", !box);
+    if (box) setBox(preview, box);
+  };
 
   function bringToFront(el) {
     layer.querySelectorAll(".widget.front").forEach((w) => w.classList.remove("front"));
@@ -64,68 +124,55 @@ export function initWidgets(api) {
     el.style.zIndex = ++top;
   }
 
-  // An app widget's real window follows the mouse itself while the widget is
-  // dragged or resized (jarvis/docking.py), instead of trailing behind the page.
-  function appFollows(el, id, event, mode) {
-    const slot = el.querySelector(".w-app-slot");
-    if (!slot) return;
-    const r = slot.getBoundingClientRect();
-    api("app_follow", {
-      id, mode, x: r.left, y: r.top, w: r.width, h: r.height,
-      mx: event.clientX, my: event.clientY, scale: devicePixelRatio,
-      min_x: -el.offsetLeft, max_x: innerWidth - 60 - el.offsetLeft,
-      min_y: -el.offsetTop, max_y: innerHeight - 40 - el.offsetTop,
-      min_w: 200 - (el.offsetWidth - r.width), min_h: 110 - (el.offsetHeight - r.height),
-    });
-    // Swap the app for a picture of it while dragging, so frame and app move as one
-    api("app_hold", { id }).then(({ image }) => {
-      if (!image) return;
-      slot.style.backgroundImage = `url(${image})`;
-      slot.classList.add("held");
-      requestAnimationFrame(() => requestAnimationFrame(() => api("app_hide", { id })));
-    });
-  }
-  function appBack(id) {          // the real app is showing again: drop the picture
-    const slot = open.get(id)?.el.querySelector(".w-app-slot");
-    if (slot) setTimeout(() => { slot.classList.remove("held"); slot.style.backgroundImage = ""; }, 80);
-  }
-
-  function makeDraggable(el, handle, id) {
-    handle.addEventListener("pointerdown", (event) => {
-      if (event.target.closest("button")) return;
-      const dx = event.clientX - el.offsetLeft, dy = event.clientY - el.offsetTop;
-      handle.setPointerCapture(event.pointerId);
-      let started = false;
+  // Dragging by the title bar moves it; the corner grip resizes it. Edges stick to
+  // other widgets' edges, and dragging to the window's edge snaps it to a half or
+  // quarter, like Windows (the sums are in jarvis/widgets.py too).
+  function makeDraggable(el, handle, grip, id) {
+    const drag = (target, mode) => target.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.target.closest("button") || view === "focus") return;
+      event.preventDefault();
+      report();
+      const start = boxOf(el), sx = event.clientX, sy = event.clientY;
+      let spot = null;
+      target.setPointerCapture(event.pointerId);
       const move = (e) => {
-        if (!started && Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) < 3) return;
-        if (!started) { started = true; appFollows(el, id, event, "move"); }   // a real drag
-        el.style.left = `${Math.max(0, Math.min(e.clientX - dx, innerWidth - 60))}px`;
-        el.style.top = `${Math.max(0, Math.min(e.clientY - dy, innerHeight - 40))}px`;
-        el.dispatchEvent(new Event("moved"));
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        const free = area(innerWidth, innerHeight), others = othersThan(el);
+        if (mode === "move") {
+          setBox(el, snapMove([start[0] + dx, start[1] + dy, start[2], start[3]], others, free));
+          const name = edgeSpot(e.clientX, e.clientY, innerWidth, innerHeight);
+          spot = name && spotBox(PLACES[name], free);
+          showPreview(spot);
+        } else {
+          setBox(el, snapResize([start[0], start[1], Math.max(200, start[2] + dx),
+                                 Math.max(110, start[3] + dy)], others, free));
+        }
       };
       const up = () => {
-        handle.removeEventListener("pointermove", move);
-        handle.removeEventListener("pointerup", up);
+        target.removeEventListener("pointermove", move);
+        target.removeEventListener("pointerup", up);
+        target.removeEventListener("pointercancel", up);
+        if (spot) setBox(el, spot);
+        showPreview(null);
         remember(el, id);
+        report();
       };
-      handle.addEventListener("pointermove", move);
-      handle.addEventListener("pointerup", up);
+      target.addEventListener("pointermove", move);
+      target.addEventListener("pointerup", up);
+      target.addEventListener("pointercancel", up);
     });
-    el.addEventListener("pointerdown", (event) => {
-      bringToFront(el);
-      const r = el.getBoundingClientRect();     // the resize grip, bottom-right
-      if (event.clientX > r.right - 18 && event.clientY > r.bottom - 18) appFollows(el, id, event, "resize");
-    });
-    // Save the size after the user resizes it from the corner
-    let timer;
-    new ResizeObserver(() => {
-      el.dispatchEvent(new Event("moved"));
-      clearTimeout(timer); timer = setTimeout(() => remember(el, id), 400);
-    }).observe(el);
+    drag(handle, "move");
+    drag(grip, "resize");
+    el.addEventListener("pointerdown", () => bringToFront(el));
   }
 
   // ---------- opening and closing ----------
   function openWidget(data) {
+    if (data.kind === "app") {           // drawn by JARVIS as a window of its own (docking.py)
+      open.set(data.id, { el: null });
+      markFace();
+      return;
+    }
     const build = BUILDERS[data.kind];
     if (!build) return;
     if (open.has(data.id)) {                     // already open: refresh it
@@ -136,46 +183,142 @@ export function initWidgets(api) {
       body.replaceChildren();
       open.get(data.id).stop = build(body, data, api);
       bringToFront(el);
+      if (view === "focus" && !data.quiet) focus(data.id);
       return;
     }
     const el = document.createElement("section");
     el.className = "widget";
     el.innerHTML = `<div class="w-head"><span class="w-tab"></span><span class="grow"></span>
-      <button title="Close" aria-label="Close">&times;</button></div><div class="w-body"></div>`;
+      <button title="Close" aria-label="Close">&times;</button></div><div class="w-body"></div>
+      <div class="w-grip" title="Resize"></div>`;
     el.querySelector(".w-tab").textContent = data.title;
     el.querySelector("button").addEventListener("click", () => api("widget_close", { id: data.id }));
     layer.append(el);
     place(el, data.id, data.kind);
-    makeDraggable(el, el.querySelector(".w-head"), data.id);
+    makeDraggable(el, el.querySelector(".w-head"), el.querySelector(".w-grip"), data.id);
     bringToFront(el);
     open.set(data.id, { el, stop: build(el.querySelector(".w-body"), data, api) });
-    markDock();
-    markFace();
+    if (view === "focus") focused = data.id;    // a newly opened widget takes the focus
+    applyView();
   }
 
-  // JARVIS's face moves aside to the corner while an app is shown
-  const markFace = () => document.body.classList.toggle(
-    "face-corner", [...open.keys()].some((id) => id.startsWith("app_")));
+  // JARVIS moves or resizes a widget ("put the notes on the left")
+  function placeWidget(id, box) {
+    const widget = open.get(id);
+    if (!widget || !widget.el || !Array.isArray(box)) return;
+    widget.el.classList.add("gliding");
+    box = box.map(Number);
+    setBox(widget.el, box);
+    setTimeout(() => widget.el.classList.remove("gliding"), 260);
+    bringToFront(widget.el);
+    remember(widget.el, id, box);          // where it's going, not where it is mid-glide
+  }
+
+  // JARVIS's face moves aside to the corner while an app is shown, or while a
+  // widget fills the window in the focus view
+  const markFace = () => {
+    const corner = [...open.keys()].some((id) => id.startsWith("app_")) ||
+                   (view === "focus" && focused !== null);
+    document.body.classList.toggle("face-corner", corner);
+    if (onCorner) onCorner(corner);
+  };
 
   function closeWidget(id) {
     const widget = open.get(id);
     if (!widget) return;
     open.delete(id);
+    if (!widget.el) { markFace(); return; }
     if (widget.stop) widget.stop();
     widget.el.classList.add("closing");
-    setTimeout(() => widget.el.remove(), 200);
-    markDock();
-    markFace();
+    setTimeout(() => { widget.el.remove(); report(); }, 200);
+    if (focused === id) focused = null;        // the next open one takes the focus
+    applyView();
   }
 
-  api("widgets").then((list) => list.forEach(openWidget));
+  api("widgets").then((list) => { list.forEach(openWidget); applyView(); });
   return {
     handle(value) {
       if (value.action === "open") openWidget(value);
       else if (value.action === "close") closeWidget(value.id);
-      else if (value.action === "app_shown") appBack(value.id);
+      else if (value.action === "place") placeWidget(value.id, value.box);
+      else if (value.action === "preview") showPreview(Array.isArray(value.box) ? value.box.map(Number) : null);
+      else if (value.action === "refresh") {           // its content changed (e.g. JARVIS wrote a note)
+        const widget = open.get(value.id);
+        if (widget && widget.el) openWidget({ id: value.id, kind: value.id, quiet: true,
+                                              title: widget.el.querySelector(".w-tab").textContent });
+      }
     },
   };
+}
+
+// ---------- snapping (the same sums as jarvis/widgets.py) ----------
+const MARGINS = [8, 56, 8, 104], SNAP = 14, GAP = 6, EDGE = 6;
+const PLACES = {
+  full: [0, 0, 1, 1], left: [0, 0, .5, 1], right: [.5, 0, .5, 1],
+  top: [0, 0, 1, .5], bottom: [0, .5, 1, .5],
+  top_left: [0, 0, .5, .5], top_right: [.5, 0, .5, .5],
+  bottom_left: [0, .5, .5, .5], bottom_right: [.5, .5, .5, .5],
+};
+const area = (w, h) => [MARGINS[0], MARGINS[1], Math.max(MARGINS[0] + 1, w - MARGINS[2]),
+                        Math.max(MARGINS[1] + 1, h - MARGINS[3])];
+
+function spotBox([fx, fy, fw, fh], [x0, y0, x1, y1]) {
+  const W = x1 - x0, H = y1 - y0, half = Math.round(GAP / 2);
+  let left = x0 + Math.round(fx * W), topEdge = y0 + Math.round(fy * H);
+  let right = x0 + Math.round((fx + fw) * W), bottom = y0 + Math.round((fy + fh) * H);
+  if (fx > 0) left += half;
+  if (fy > 0) topEdge += half;
+  if (fx + fw < 1) right -= half;
+  if (fy + fh < 1) bottom -= half;
+  return [left, topEdge, Math.max(1, right - left), Math.max(1, bottom - topEdge)];
+}
+
+function edgeSpot(x, y, w, h) {
+  const corner = h * 0.25;
+  if (x <= EDGE || x >= w - EDGE) {
+    const side = x <= EDGE ? "left" : "right";
+    return y < corner ? `top_${side}` : y > h - corner ? `bottom_${side}` : side;
+  }
+  return y <= EDGE ? "full" : null;
+}
+
+function nearest(value, targets) {
+  let best = null;
+  for (const t of targets) {
+    if (Math.abs(value - t) <= SNAP && (best === null || Math.abs(value - t) < Math.abs(best))) best = t - value;
+  }
+  return best;
+}
+
+function edges(box, others, free, i) {     // i = 0 across, 1 up and down
+  const j = 1 - i, starts = [free[i]], ends = [free[i + 2]];
+  for (const o of others) {
+    if (o[j] - SNAP - GAP < box[j] + box[j + 2] && box[j] < o[j] + o[j + 2] + SNAP + GAP) {
+      starts.push(o[i] + o[i + 2] + GAP, o[i]);
+      ends.push(o[i] - GAP, o[i] + o[i + 2]);
+    }
+  }
+  return [starts, ends];
+}
+
+function snapMove(box, others, free) {
+  box = [...box];
+  for (const i of [0, 1]) {
+    const [starts, ends] = edges(box, others, free, i);
+    const a = nearest(box[i], starts), b = nearest(box[i] + box[i + 2], ends);
+    if (a !== null && (b === null || Math.abs(a) <= Math.abs(b))) box[i] += a;
+    else if (b !== null) box[i] += b;
+  }
+  return box;
+}
+
+function snapResize(box, others, free) {
+  box = [...box];
+  for (const [i, least] of [[0, 200], [1, 110]]) {
+    const b = nearest(box[i] + box[i + 2], edges(box, others, free, i)[1]);
+    if (b !== null && box[i + 2] + b >= least) box[i + 2] += b;
+  }
+  return box;
 }
 
 // ---------- what each kind of widget shows ----------
@@ -185,30 +328,6 @@ const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls ? 
                                              text !== undefined ? { textContent: text } : {});
 
 const BUILDERS = {
-  // A real app window (see jarvis/docking.py) sits exactly over the slot; we only
-  // tell JARVIS where the slot is whenever it moves or changes size.
-  app(body, data, api) {
-    body.classList.add("w-app");
-    const slot = el("div", "w-app-slot", "Connecting...");
-    body.append(slot);
-    const widget = body.closest(".widget");
-    let queued = false, stopped = false;
-    const report = () => {
-      if (queued || stopped) return;
-      queued = true;
-      requestAnimationFrame(() => {
-        queued = false;
-        const r = slot.getBoundingClientRect();
-        api("app_rect", { id: data.id, x: r.left, y: r.top, w: r.width, h: r.height,
-                          scale: devicePixelRatio });
-      });
-    };
-    widget.addEventListener("moved", report);
-    window.addEventListener("resize", report);
-    setTimeout(report, 300);               // after the opening animation
-    return () => { stopped = true; window.removeEventListener("resize", report); };
-  },
-
   chat(body) {
     const transcript = $("transcript");
     body.append(transcript);

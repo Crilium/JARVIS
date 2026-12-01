@@ -24,7 +24,9 @@ is an optional offline backup.
 
 1. Download JARVIS (green **Code** button → **Download ZIP**, then unzip it), or
    `git clone` it. Put it somewhere permanent, like `C:\JARVIS`.
-2. Double-click **`install.cmd`**.
+2. Double-click **`install.cmd`**. If Windows says **"Windows protected your PC"**,
+   click **More info → Run anyway**. Windows shows this for any script downloaded
+   from the internet that isn't signed by a company.
 
 The installer sets up Python 3.12 (offering to install it if missing), JARVIS's
 packages, his voice (about 350 MB), Claude Code if you want it, and a **JARVIS** icon

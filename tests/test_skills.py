@@ -127,3 +127,39 @@ def test_claude_code_skills_and_short_lists(places, tmp_path, monkeypatch):
     assert "Skills: code-review." in skills.catalog(compact=True)
     monkeypatch.setattr(skills, "USE_CLAUDE_CODE_SKILLS", False)
     assert skills.discover() == {}
+
+
+def test_github_sources_are_recognised(tmp_path):
+    assert skills._github_source("hermes:arxiv") == ("NousResearch", "hermes-agent", None,
+                                                     "?arxiv")
+    assert skills._github_source("openclaw:bob/weather")[3] == "skills/bob/weather"
+    assert skills._github_source(
+        "https://github.com/me/tools/tree/dev/skills/tea") == ("me", "tools", "dev",
+                                                               "skills/tea")
+    assert skills._github_source("me/tools/skills/tea") == ("me", "tools", None, "skills/tea")
+    assert skills._github_source(str(tmp_path)) is None              # a folder on this PC
+    assert skills._github_source(r"C:\Users\me\Downloads\tea.zip") is None
+
+
+def test_install_from_github_downloads_then_asks(places, monkeypatch):
+    own, _ = places
+    asked = []
+    monkeypatch.setattr(skills, "confirm", lambda q: asked.append(q) or True)
+
+    def fake_download(owner, repo, ref, path, into):
+        import pathlib
+        folder = pathlib.Path(into)
+        (folder / "SKILL.md").write_text("---\nname: arxiv\ndescription: Finds papers on "
+                                         "arXiv.\n---\nSearch arxiv.org.", encoding="utf-8")
+        (folder / "search.py").write_text("print('hi')", encoding="utf-8")
+    monkeypatch.setattr(skills, "_hermes_skills", lambda: {"arxiv": "skills/research/arxiv"})
+    monkeypatch.setattr(skills, "_download", fake_download)
+    result = skills.install_skill("hermes:arxiv")
+    assert result.startswith("Installed") and (own / "arxiv" / "SKILL.md").exists()
+    assert "github.com/NousResearch/hermes-agent" in asked[0] and "1 script file" in asked[0]
+    assert "Similar: arxiv" in skills.install_skill("hermes:arx")
+    assert skills.install_skill("hermes:nothing-like-it").startswith("Error")
+
+
+def test_github_path_tricks_are_refused(places):
+    assert skills.install_from_github("me/tools/../../evil").startswith("Error")

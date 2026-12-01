@@ -33,7 +33,7 @@ import os
 import re
 import sqlite3
 
-from . import face  # noqa: E402
+from . import face, redact  # noqa: E402
 from .profile import CODE_DIR, data_file  # noqa: E402
 
 DB_FILE = data_file("memory.db")
@@ -133,16 +133,134 @@ def _words(text):
             if w not in STOPWORDS and (len(w) >= 3 or w.isdigit())]
 
 
-def _search(conn, text, limit, exclude=()):
+def _search(conn, text, limit, exclude=(), semantic=False):
+    """The best matching memories. By words (FTS5), and with semantic=True also by
+    meaning (see MEANING SEARCH below), when that's available."""
     words = list(dict.fromkeys(_words(text)))[:30]
-    if not words:
-        return []
-    query = " OR ".join('"' + w.replace('"', "") + '"' for w in words)
-    rows = conn.execute(
-        "SELECT m.*, bm25(memories_fts, 1.0, 1.5) AS score FROM memories_fts "
-        "JOIN memories m ON m.id = memories_fts.rowid WHERE memories_fts MATCH ? "
-        "ORDER BY score LIMIT ?", (query, limit + len(exclude))).fetchall()
+    rows = []
+    if words:
+        query = " OR ".join('"' + w.replace('"', "") + '"' for w in words)
+        rows = conn.execute(
+            "SELECT m.*, bm25(memories_fts, 1.0, 1.5) AS score FROM memories_fts "
+            "JOIN memories m ON m.id = memories_fts.rowid WHERE memories_fts MATCH ? "
+            "ORDER BY score LIMIT ?", (query, limit + len(exclude))).fetchall()
+    if semantic:
+        rows = _blend(rows, _by_meaning(conn, text, limit + len(exclude)))
     return [r for r in rows if r["id"] not in exclude][:limit]
+
+
+# ==========================================
+# MEANING SEARCH (optional: needs an embedding model in Ollama)
+# ==========================================
+# Word search misses memories phrased differently ("my motor" vs "the user drives
+# a Honda Civic" with no "car" tag). If Ollama has EMBED_MODEL installed
+# (ollama pull nomic-embed-text, ~270 MB), each memory is also turned into a list
+# of numbers describing its meaning (an "embedding", kept in memory.db), and
+# recall and reminders also find memories close in meaning. The two rankings are
+# merged (reciprocal rank fusion). Without the model, or with the setting
+# semantic_memory off, everything works by words as before. All on this PC.
+
+SEMANTIC = True                    # setting semantic_memory
+EMBED_MODEL = "nomic-embed-text"
+EMBED_URL = "http://localhost:11434/api/embed"
+MIN_SIMILARITY = 0.6               # weaker matches by meaning are ignored
+RETRY_SECONDS = 600                # after Ollama or the model is missing
+_embed_down_until = 0.0
+
+
+def _embed(texts, kind):
+    """Embeddings for texts (kind "search_query" or "search_document", as
+    nomic-embed-text expects), or None if they can't be made right now."""
+    global _embed_down_until
+    import time
+    if not SEMANTIC or time.time() < _embed_down_until or not texts:
+        return None
+    try:
+        import numpy
+        import requests
+        response = requests.post(EMBED_URL, timeout=(1, 20), json={
+            "model": EMBED_MODEL, "input": [f"{kind}: {t}" for t in texts],
+            "keep_alive": "30m"})
+        if response.status_code != 200:
+            raise ValueError(response.text[:200])
+        vectors = numpy.array(response.json()["embeddings"], dtype=numpy.float32)
+        if vectors.shape[0] != len(texts):
+            raise ValueError("wrong number of embeddings")
+    except Exception as error:
+        _embed_down_until = time.time() + RETRY_SECONDS
+        from .log import log
+        log.info("Meaning search unavailable for now (%s): searching by words",
+                 str(error)[:200])
+        return None
+    norms = numpy.linalg.norm(vectors, axis=1, keepdims=True)
+    return vectors / numpy.maximum(norms, 1e-9)
+
+
+def _vectors(conn):
+    """(ids, matrix) of every memory's embedding, making any that are missing."""
+    import numpy
+    conn.execute("CREATE TABLE IF NOT EXISTS memory_vectors "
+                 "(id INTEGER PRIMARY KEY, model TEXT, vec BLOB)")
+    conn.execute("CREATE TRIGGER IF NOT EXISTS mv_del AFTER DELETE ON memories BEGIN "
+                 "DELETE FROM memory_vectors WHERE id = old.id; END")
+    conn.execute("CREATE TRIGGER IF NOT EXISTS mv_upd AFTER UPDATE OF text ON memories "
+                 "BEGIN DELETE FROM memory_vectors WHERE id = old.id; END")
+    missing = conn.execute(
+        "SELECT id, text, tags FROM memories WHERE id NOT IN "
+        "(SELECT id FROM memory_vectors WHERE model = ?) LIMIT 256", (EMBED_MODEL,)).fetchall()
+    if missing:
+        made = _embed([f"{r['text']} ({r['tags']})" if r["tags"] else r["text"]
+                       for r in missing], "search_document")
+        if made is None:
+            return None
+        with conn:
+            conn.executemany("INSERT OR REPLACE INTO memory_vectors VALUES (?, ?, ?)",
+                             [(r["id"], EMBED_MODEL, v.tobytes())
+                              for r, v in zip(missing, made)])
+    rows = conn.execute("SELECT id, vec FROM memory_vectors WHERE model = ?",
+                        (EMBED_MODEL,)).fetchall()
+    if not rows:
+        return None
+    return ([r["id"] for r in rows],
+            numpy.vstack([numpy.frombuffer(r["vec"], dtype=numpy.float32) for r in rows]))
+
+
+def _by_meaning(conn, text, limit):
+    """Memories closest in meaning to text (best first), or [] if unavailable."""
+    if not SEMANTIC or not str(text).strip():
+        return []
+    try:
+        stored = _vectors(conn)
+        query = stored and _embed([str(text)[:2000]], "search_query")
+        if query is None or not stored:
+            return []
+        ids, matrix = stored
+        if matrix.shape[1] != query.shape[1]:
+            return []
+        scores = matrix @ query[0]
+        best = [i for i in scores.argsort()[::-1][:limit] if scores[i] >= MIN_SIMILARITY]
+        if not best:
+            return []
+        chosen = [ids[i] for i in best]
+        found = {r["id"]: r for r in conn.execute(
+            f"SELECT * FROM memories WHERE id IN ({','.join('?' * len(chosen))})", chosen)}
+        return [found[i] for i in chosen if i in found]
+    except Exception:
+        from .log import log
+        log.exception("Meaning search failed; searching by words")
+        return []
+
+
+def _blend(by_words, by_meaning, k=60):
+    """Merge two rankings: a memory high in either (or both) comes out on top."""
+    if not by_meaning:
+        return by_words
+    score, rows = {}, {}
+    for ranking in (by_words, by_meaning):
+        for rank, row in enumerate(ranking):
+            score[row["id"]] = score.get(row["id"], 0) + 1 / (k + rank)
+            rows[row["id"]] = row
+    return [rows[i] for i in sorted(score, key=score.get, reverse=True)]
 
 
 def _linked(conn, ids, exclude=()):
@@ -214,6 +332,13 @@ def remember(fact, category="other", importance=3, tags=None, related_to=None,
     fact = " ".join(str(fact).split())
     if not fact:
         return "Error: nothing to remember."
+    if redact.has_secret(fact):
+        # Memories are shown to the brain all the time, so never keep a secret here
+        fact = redact.strip(fact)
+        hidden = (" (A password, key or token in it was hidden: secrets belong in "
+                  "a password manager, not my memory.)")
+    else:
+        hidden = ""
     category = category if category in CATEGORIES else "other"
     try:
         importance = max(1, min(5, int(importance)))
@@ -256,7 +381,13 @@ def remember(fact, category="other", importance=3, tags=None, related_to=None,
     face.memory("saved", {"id": new_id, "text": fact[:120], "category": category,
                           "importance": importance, "links": sorted(links)})
     linked = f" Linked to {', '.join('#' + str(i) for i in sorted(links))}." if links else ""
-    return f"Remembered as #{new_id}: {fact.rstrip('.')}.{linked}{note}"
+    return f"Remembered as #{new_id}: {fact.rstrip('.')}.{linked}{note}{hidden}"
+
+
+def known(fact):
+    """True if a memory very like this one is already saved (for learner.py,
+    which would rather skip a fact than save a near-copy)."""
+    return _resolve(_db(), fact) is not None
 
 
 def recall(query, limit=8):
@@ -267,7 +398,7 @@ def recall(query, limit=8):
     except (TypeError, ValueError):
         limit = 8
     with conn:
-        found = _search(conn, query, limit)
+        found = _search(conn, query, limit, semantic=True)
         ids = [r["id"] for r in found]
         linked = _linked(conn, ids)[:limit]
         _touch(conn, ids)                  # remembering something refreshes it
@@ -322,7 +453,7 @@ def list_memories(topic=None):
     """With a topic, the memories about it. Without, a summary of what's known."""
     if topic:
         conn = _db()
-        rows = _search(conn, topic, 25)
+        rows = _search(conn, topic, 25, semantic=True)
         return ("Memories about " + topic + ":\n" + "\n".join(_line(r) for r in rows)
                 if rows else f"No memories about '{topic}'.")
     conn = _db()
@@ -386,7 +517,7 @@ def reminders(text, already_in_mind, limit=REMINDERS_PER_MESSAGE):
     # Search everything (including what's already in mind), so that mentioning
     # something in mind still brings back what's LINKED to it: "my car" -> the
     # car is in mind, but its mechanic may have faded.
-    found = _search(conn, text, limit + 5)
+    found = _search(conn, text, limit + 5, semantic=True)
     linked = _linked(conn, [r["id"] for r in found], exclude=already_in_mind)
     new = [r for r in found if r["id"] not in already_in_mind][:limit]
     rows = new + [r for r in linked if r["id"] not in {n["id"] for n in new}][:3]

@@ -17,6 +17,10 @@ Skills are instructions he follows, so only install ones you trust: a skill
 can't do anything his normal safety rules wouldn't allow (deleting, sending,
 running scripts and the like still ask you first), but a bad one could ask him
 to try. Installing a skill always asks you first.
+
+Skills can also be installed straight from GitHub ("install hermes:arxiv"), from
+Nous Research's Hermes Agent collection, the OpenClaw community collection, or
+any repository: see GITHUB SKILLS below.
 """
 
 import os
@@ -24,6 +28,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from urllib.parse import quote
 
 import yaml
 
@@ -215,8 +220,17 @@ def list_skills():
 
 
 def install_skill(path):
-    """Copy a skill (its folder, or a .zip of it) from this PC into JARVIS's
-    skills folder, after asking the user."""
+    """Install a skill into JARVIS's skills folder, after asking the user: from
+    this PC (its folder, or a .zip of it) or from GitHub (see GITHUB SKILLS)."""
+    source = str(path).strip().strip('"')
+    if _github_source(source):
+        return install_from_github(source)
+    return _install_local(source)
+
+
+def _install_local(path, origin=None):
+    """Copy a skill folder (or .zip) from this PC. origin = where it was
+    downloaded from, for the question and the log."""
     path = os.path.expandvars(os.path.expanduser(str(path).strip().strip('"')))
     if not os.path.exists(path):
         return f"Error: there's nothing at {path}."
@@ -250,19 +264,180 @@ def install_skill(path):
             name = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "skill"
         target = os.path.join(own_folder(), name)
         replacing = os.path.exists(target)
-        question = (f"Install the skill '{name}'? It says: {header['description'][:200]}"
+        scripts = [f for _, _, files in os.walk(folder) for f in files
+                   if f.lower().endswith(SCRIPT_TYPES)]
+        question = (f"Install the skill '{name}'"
+                    + (f" from {origin}" if origin else "")
+                    + f"? It says: {header['description'][:200]}"
+                    + (f" It includes {len(scripts)} script file"
+                       f"{'s' if len(scripts) != 1 else ''}, which would still need your "
+                       "OK to run." if scripts else "")
                     + (" It replaces the one you have with that name." if replacing else ""))
         if confirm is None or not confirm(question):
             return "Not installed: the user said no."
         if replacing:
             shutil.rmtree(target)
         shutil.copytree(folder, target, ignore=shutil.ignore_patterns(*SKIP))
-        log.info("Skill installed: %s (from %s)", name, path)
+        log.info("Skill installed: %s (from %s)", name, origin or path)
         return (f"Installed the skill '{name}'. It's available now: call use_skill "
                 f"with '{name}' when a request matches it.")
     finally:
         if unpacked:
             shutil.rmtree(unpacked, ignore_errors=True)
+
+
+# ==========================================
+# GITHUB SKILLS (download one skill folder, then install it as above)
+# ==========================================
+# Accepted forms:
+#   hermes:arxiv                         a skill from Nous Research's Hermes Agent
+#                                        (~180 skills; find_skills searches them)
+#   openclaw:<owner>/<skill>             a community skill from openclaw/skills
+#   owner/repo/path/to/skill             any GitHub repository
+#   https://github.com/owner/repo/tree/<branch>/path/to/skill
+# The files are downloaded to a temporary folder (never run), the user is asked
+# as usual, and only then copied into the skills folder.
+
+SOURCES = {"hermes": ("NousResearch", "hermes-agent", "skills"),
+           "openclaw": ("openclaw", "skills", "skills")}
+SCRIPT_TYPES = (".py", ".ps1", ".sh", ".bat", ".cmd", ".js", ".mjs", ".ts", ".exe", ".vbs")
+MAX_DOWNLOAD_FILES = 60
+MAX_DOWNLOAD_BYTES = 3_000_000
+GITHUB_API = "https://api.github.com/repos/{owner}/{repo}"
+_SAFE_PART = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _github_source(text):
+    """(owner, repo, ref, path) for a GitHub skill source, or None if it isn't one
+    (a path on this PC). ref None = the repository's main branch."""
+    text = str(text).strip().strip('"').rstrip("/")
+    prefix, _, rest = text.partition(":")
+    prefix = prefix.lower()
+    if prefix in SOURCES and rest and "\\" not in rest:
+        owner, repo, base = SOURCES[prefix]
+        rest = rest.strip("/")
+        if prefix == "hermes" and "/" not in rest:
+            return owner, repo, None, "?" + rest     # just a name: looked up later
+        return owner, repo, None, f"{base}/{rest}"
+    match = re.match(r"^https?://github\.com/([^/]+)/([^/]+)(?:/tree/([^/]+))?/?(.*)$", text)
+    if match:
+        owner, repo, ref, path = match.groups()
+        return owner, repo.removesuffix(".git"), ref, path
+    if re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?$", text) \
+            and not os.path.exists(os.path.expanduser(text)) and ":" not in text:
+        owner, repo, *path = text.split("/")
+        return owner, repo, None, "/".join(path)
+    return None
+
+
+def _http_json(url):
+    import requests
+    response = requests.get(url, timeout=20, headers={"Accept": "application/vnd.github+json"})
+    if response.status_code == 404:
+        raise ValueError("GitHub has nothing at that address")
+    if response.status_code == 403:
+        raise ValueError("GitHub's limit for downloads without an account is reached; "
+                         "try again in an hour")
+    response.raise_for_status()
+    return response.json()
+
+
+def _hermes_skills():
+    """{skill name: path} of every Hermes Agent skill (one GitHub request)."""
+    owner, repo, base = SOURCES["hermes"]
+    tree = _http_json(GITHUB_API.format(owner=owner, repo=repo)
+                      + "/git/trees/HEAD?recursive=1").get("tree", [])
+    found = {}
+    for item in tree:
+        path = item.get("path", "")
+        if path.startswith(base + "/") and path.endswith("/SKILL.md"):
+            folder = path.rsplit("/", 1)[0]
+            found.setdefault(folder.rsplit("/", 1)[-1], folder)
+    return found
+
+
+def _download(owner, repo, ref, path, into):
+    """Copy one GitHub folder (and its subfolders) into the folder `into`."""
+    import requests
+    api = GITHUB_API.format(owner=owner, repo=repo) + "/contents/{path}"
+    pending, files, size = [(path, into)], 0, 0
+    while pending:
+        folder, local = pending.pop()
+        url = api.format(path=quote(folder, safe="/")) + (f"?ref={quote(ref)}" if ref else "")
+        listing = _http_json(url)
+        if isinstance(listing, dict):          # a single file was given
+            listing = [listing]
+        for item in listing:
+            name = item.get("name", "")
+            if not _SAFE_PART.match(name) or name in SKIP:
+                continue                       # odd names never reach the disk
+            target = os.path.join(local, name)
+            if item.get("type") == "dir":
+                os.makedirs(target, exist_ok=True)
+                pending.append((item["path"], target))
+            elif item.get("type") == "file" and item.get("download_url"):
+                files += 1
+                size += item.get("size", 0)
+                if files > MAX_DOWNLOAD_FILES or size > MAX_DOWNLOAD_BYTES:
+                    raise ValueError("that skill is too big to download "
+                                     f"(over {MAX_DOWNLOAD_FILES} files or 3 MB)")
+                data = requests.get(item["download_url"], timeout=30)
+                data.raise_for_status()
+                with open(target, "wb") as f:
+                    f.write(data.content)
+
+
+def install_from_github(source):
+    """Download a skill from GitHub and install it (asking the user first)."""
+    found = _github_source(source)
+    if not found:
+        return f"Error: '{source}' isn't a GitHub skill address."
+    owner, repo, ref, path = found
+    workspace = tempfile.mkdtemp(prefix="jarvis_skill_download_")
+    try:
+        if path.startswith("?"):               # hermes:<name>: look up its folder
+            name = path[1:]
+            known = _hermes_skills()
+            if name not in known:
+                close = [k for k in known if name.lower() in k.lower()][:8]
+                return (f"Error: Hermes has no skill called '{name}'."
+                        + (f" Similar: {', '.join(close)}." if close else
+                           " Use find_skills to search them."))
+            path = known[name]
+        if not path:
+            return ("Error: give the folder of one skill inside the repository, e.g. "
+                    "owner/repo/skills/my-skill.")
+        if any(part in ("..", ".") for part in path.split("/")):
+            return "Error: that skill address isn't valid."
+        folder_name = path.rstrip("/").rsplit("/", 1)[-1]
+        local = os.path.join(workspace, folder_name if _SAFE_PART.match(folder_name)
+                             else "skill")
+        os.makedirs(local, exist_ok=True)
+        _download(owner, repo, ref, path, local)
+        return _install_local(local, origin=f"github.com/{owner}/{repo}/{path}")
+    except Exception as error:
+        log.warning("Skill download from GitHub failed (%s): %s", source, error)
+        return f"Error: couldn't download that skill: {error}."
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)
+
+
+def find_skills(query=""):
+    """Search the Hermes Agent skill collection by name and folder (category)."""
+    try:
+        known = _hermes_skills()
+    except Exception as error:
+        return f"Error: couldn't reach GitHub to search skills: {error}."
+    words = [w for w in re.findall(r"[a-z0-9]+", str(query).lower()) if len(w) > 1]
+    hits = sorted(name for name, folder in known.items()
+                  if not words or any(w in folder.lower() for w in words))
+    if not hits:
+        return (f"No Hermes skill matches '{query}'. Community skills are also at "
+                "clawhub.ai; install one with openclaw:<owner>/<skill>.")
+    lines = [f"- hermes:{name} ({known[name].split('/')[1]})" for name in hits[:40]]
+    more = f"\n...and {len(hits) - 40} more" if len(hits) > 40 else ""
+    return ("Skills you could install (with install_skill, e.g. 'hermes:arxiv'):\n"
+            + "\n".join(lines) + more)
 
 
 def open_skills_folder():
@@ -273,7 +448,7 @@ def open_skills_folder():
 
 FUNCTIONS = {"use_skill": use_skill, "read_skill_file": read_skill_file,
              "list_skills": list_skills, "install_skill": install_skill,
-             "open_skills_folder": open_skills_folder}
+             "find_skills": find_skills, "open_skills_folder": open_skills_folder}
 
 
 def _tool(name, description, properties=None, required=()):
@@ -294,9 +469,16 @@ TOOLS = [
            "path": {"type": "string", "description": "The file, relative to the skill's folder"}},
           ["name", "path"]),
     _tool("list_skills", "List the skills you have installed."),
-    _tool("install_skill", "Install a skill from this PC: a folder with a SKILL.md, "
-          "or a .zip of one. Asks the user first.",
-          {"path": {"type": "string", "description": "The folder or .zip file"}}, ["path"]),
+    _tool("install_skill", "Install a skill: from this PC (a folder with a SKILL.md, or "
+          "a .zip of one) or from GitHub ('hermes:arxiv' from the Hermes Agent collection, "
+          "'openclaw:<owner>/<skill>' from the OpenClaw community, 'owner/repo/path' or "
+          "a github.com link to the skill's folder). Asks the user first.",
+          {"path": {"type": "string", "description": "The folder, .zip file or GitHub "
+                    "source"}}, ["path"]),
+    _tool("find_skills", "Search the Hermes Agent skill collection on GitHub (~180 "
+          "skills: research, productivity, media, coding...) for one to install.",
+          {"query": {"type": "string", "description": "Words to look for, e.g. 'arxiv' "
+                     "or 'research'; empty lists them all"}}),
     _tool("open_skills_folder", "Open the folder where your skills are kept, so the "
           "user can add or remove skills by hand."),
 ]

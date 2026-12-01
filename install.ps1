@@ -66,7 +66,8 @@ if (-not (Test-Path $Python)) {
     if ($LASTEXITCODE -ne 0) { throw "Couldn't create .venv" }
 }
 & $Python -m pip install --upgrade pip --quiet
-& $Python -m pip install -r requirements.txt --quiet
+Write-Host "   Installing packages (a few minutes the first time)..."
+& $Python -m pip install -r requirements.txt --disable-pip-version-check
 if ($LASTEXITCODE -ne 0) { throw "Installing the Python packages failed (see above)." }
 Ok "Packages installed"
 

@@ -23,6 +23,7 @@ try {
     const { createConstellation } = await import("/constellation/constellation.js");
     orb = createConstellation($("orb"), { loadGraph: () => api("memory_graph"),
                                          label: $("face-label") });
+    $("orb").classList.add("moves-itself");   // it goes to the corner itself, kept sharp
   }
 } catch (error) {
   console.warn("Face unavailable:", error);
@@ -36,7 +37,7 @@ function showFace(state) {
 
 // ---------------- widgets and the header clock ----------------
 const { initWidgets } = await import("/widgets.js");
-const widgets = initWidgets(api);
+const widgets = initWidgets(api, { onCorner: (on) => orb && orb.setCorner && orb.setCorner(on) });
 const hudClock = () => { $("hud-clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); };
 hudClock();
 setInterval(hudClock, 10000);
@@ -179,11 +180,13 @@ async function loadMics() {
 
 const chosenBrain = () => document.querySelector("input[name=brain]:checked").value;
 document.querySelectorAll("input[name=brain]").forEach((r) => r.addEventListener("change", updateGemmaBox));
-const ollamaText = () => ({ running: "Ollama is running.", installed: "Ollama is installed (start it to download a model).",
-                            missing: "Ollama isn't installed: get it from ollama.com." }[state.ollama]);
+function ollamaText() {
+  return {  running: "Ollama is running.", installed: "Ollama is installed (start it to download a model).",
+                            missing: "Ollama isn't installed: get it from ollama.com." }[state.ollama];
+}
 // The local model: any Ollama model; the ones already downloaded are suggested
-const chosenModel = () => $("s-model").value.trim();
-const haveModel = (m) => (state.local_models || []).some((n) => n === m || n === `${m}:latest`);
+function chosenModel() { return $("s-model").value.trim(); }
+function haveModel(m) { return (state.local_models || []).some((n) => n === m || n === `${m}:latest`); }
 $("s-model").addEventListener("input", updateGemmaBox);
 function updateGemmaBox() {
   $("s-models").replaceChildren(...(state.local_models || []).map((n) => new Option(n)));

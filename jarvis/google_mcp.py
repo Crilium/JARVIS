@@ -124,6 +124,21 @@ def gmail_search(query="in:inbox", max_results=10):
     return "\n".join(out) or "No matching emails."
 
 
+def inbox_ids(query="in:inbox is:unread category:primary newer_than:1d", max_results=25):
+    """Just the ids of matching emails (for the inbox watcher; cheap, no AI)."""
+    ids = _service("gmail", "v1").users().messages().list(
+        userId="me", q=query, maxResults=max_results).execute()
+    return [m["id"] for m in ids.get("messages", [])]
+
+
+def email_summary(id):
+    """One line about an email: sender, subject and a short snippet."""
+    msg = _service("gmail", "v1").users().messages().get(
+        userId="me", id=id, format="metadata", metadataHeaders=["From", "Subject"]).execute()
+    return (f"id={id} | From: {_header(msg, 'From')} | {_header(msg, 'Subject')} | "
+            f"{msg.get('snippet', '')[:160]}")
+
+
 def gmail_read(id):
     msg = _service("gmail", "v1").users().messages().get(userId="me", id=id,
                                                          format="full").execute()

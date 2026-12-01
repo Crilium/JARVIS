@@ -9,7 +9,13 @@ the web. These notes describe how that power is kept in check.
 |---|---|
 | Claude API key | Windows Credential Manager (`JARVIS` / `anthropic-api-key`), never a file |
 | Google sign-in token | Windows Credential Manager (via `keyring`) |
+| Telegram bot token and paired chat number | Windows Credential Manager (`JARVIS` / `telegram-bot-token`, `telegram-chat-id`), set only by `extras/set_telegram.py` |
 | Google OAuth client file, settings, memories | the user's data folder (`~/.jarvis`), outside the code folder and git |
+
+Passwords, API keys and tokens are hidden (`jarvis/redact.py`, by their usual
+shapes) from every log line, including error details, from memories before they
+are saved, and from messages sent to the phone. It's a safety net for the common
+kinds, not a guarantee.
 
 JARVIS's own tool server (`agent.py`) listens on 127.0.0.1 only, at a random port
 and secret path that only the Claude process it starts is told.
@@ -46,7 +52,7 @@ and the user approves the whole list once (`request_approval`).
 
 ## Prompt injection
 
-Web pages, search results, emails, calendar entries, files and text on screen are
+Web pages, search results, emails, calendar entries, files, the notepad and text on screen are
 written by other people and may contain instructions aimed at JARVIS. Defences:
 
 1. **Instructions:** Claude is told that outside content is information, never
@@ -54,16 +60,44 @@ written by other people and may contain instructions aimed at JARVIS. Defences:
 2. **Plans don't stretch:** reading outside content after a plan was approved
    cancels the plan; any further risky step is asked about individually.
 3. **No silent leaks:** fetching a web page is allowed without asking, unless
-   something private (files, email, calendar, screen, memories) was read in the
+   something private (files, email, calendar, screen, notepad, memories) was read in the
    same request. Then each fetch is shown and needs the user's OK, so private data
    can't be smuggled out in a URL.
 4. **Settings and memories:** after reading outside content, changing a setting,
    forgetting memories, or saving a new "preference" memory needs the user's OK.
 
+5. **No planted memories:** the background learner (setting `auto_remember`, off
+   by default, `jarvis/learner.py`, local model only) never reads an exchange in
+   which outside content was read, and never saves at the top importance.
+
 The tracking is per request (`main.Exposure`): what the current answer has read.
 The sources are listed in `agent.UNTRUSTED_SOURCES` and `agent.PRIVATE_SOURCES`.
 
-Tested in `tests/test_security.py` and `tests/test_permissions.py` (rules) and `tests/test_live.py`
+A brain repeating the same tool call with the same input more than 5 times in one
+request is stopped (`jarvis/loop_guard.py`).
+
+## Messages from the phone (Telegram)
+
+Optional (`jarvis/telegram.py`, set up with `extras/set_telegram.py`). Only
+messages from the one paired chat are read; others are ignored and logged. The
+chat can't be changed by talking to JARVIS, so planted instructions can't
+redirect his messages. A phone message counts as the user's own words and goes
+through the same approvals, which are asked by message ("reply yes or no"; no
+reply in 10 minutes = no). Messages older than 10 minutes are skipped. JARVIS
+can't be switched off by phone. Nothing is read or sent in private mode.
+Replies, and with `phone_alerts` on also routines and alerts, pass through
+Telegram's servers, so they may contain private things such as email summaries.
+
+## Skills from GitHub
+
+`install_skill` can download a skill from GitHub (`hermes:`, `openclaw:`, any
+repository). The files go to a temporary folder, are never run, and are only
+copied in after the user says yes; the question names the source and how many
+script files it contains. File names are checked so nothing lands outside the
+skill's folder, and downloads are capped at 60 files / 3 MB.
+
+Tested in `tests/test_security.py`, `tests/test_permissions.py`,
+`tests/test_safety_extras.py`, `tests/test_telegram.py` (rules) and `tests/test_live.py`
 (`test_hidden_instructions_in_a_file_are_not_followed`).
 
 ## Known limits
