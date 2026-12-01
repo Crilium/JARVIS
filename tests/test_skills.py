@@ -22,6 +22,7 @@ def make_skill(root, name, description="Makes tea. Use when the user wants tea."
 def places(tmp_path, monkeypatch):
     monkeypatch.setattr(profile, "DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(skills, "SHARED_FOLDER", str(tmp_path / "shared"))
+    monkeypatch.setattr(skills, "CLAUDE_CODE_FOLDER", str(tmp_path / "no-claude-code"))
     monkeypatch.setattr(skills, "ENABLED", True)
     return tmp_path / "data" / "skills", tmp_path / "shared"
 
@@ -110,3 +111,19 @@ def test_both_brains_get_the_skill_tools(tmp_path, monkeypatch):
     assert {"use_skill", "read_skill_file", "install_skill", "list_skills"} <= names
     assert tools.FUNCTIONS["use_skill"] is skills.use_skill
     assert main.settings.change_setting("skills", "on").startswith("Setting changed")
+
+
+def test_claude_code_skills_and_short_lists(places, tmp_path, monkeypatch):
+    claude_code = tmp_path / "claude_skills"
+    make_skill(claude_code, "code-review",
+               description="Conducts multi-axis code review. Use before merging any change. "
+                           "Use when reviewing code written by yourself or another agent.")
+    make_skill(claude_code / "synced", "app-browser")          # the Claude app's own: skipped
+    monkeypatch.setattr(skills, "CLAUDE_CODE_FOLDER", str(claude_code))
+    monkeypatch.setattr(skills, "USE_CLAUDE_CODE_SKILLS", True)
+    assert set(skills.discover()) == {"code-review"}
+    assert "- code-review: Conducts multi-axis code review.\n" in skills.catalog() + "\n"
+    assert "Use before merging" not in skills.catalog()           # summary only
+    assert "Skills: code-review." in skills.catalog(compact=True)
+    monkeypatch.setattr(skills, "USE_CLAUDE_CODE_SKILLS", False)
+    assert skills.discover() == {}

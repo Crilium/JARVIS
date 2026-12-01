@@ -32,10 +32,15 @@ from .log import log
 
 ENABLED = True                  # setting skills
 SHARED_FOLDER = os.path.join(os.path.expanduser("~"), ".agents", "skills")
+# The skills you've given Claude Code are his too (setting claude_code_skills)
+USE_CLAUDE_CODE_SKILLS = True
+CLAUDE_CODE_FOLDER = os.path.join(os.path.expanduser("~"), ".claude", "skills")
+SUMMARY_CHARS = 160             # each skill's description in Claude's list (full text on use)
 MAX_SKILLS = 200
 MAX_DEPTH = 3                   # folder levels searched below each skills folder
 MAX_FILE_CHARS = 20000          # longest file read_skill_file returns
-SKIP = {".git", "node_modules", "__pycache__", ".venv"}
+# "synced": the Claude app's own skills (its browser and the like), not JARVIS's
+SKIP = {".git", "node_modules", "__pycache__", ".venv", "synced"}
 NAME_RULE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
 confirm = None                  # set by main: ask the user yes/no (installing)
@@ -48,7 +53,7 @@ def own_folder():
 def folders():
     """Where skills are looked for, lowest priority first (a skill of the same
     name in a later folder wins)."""
-    return [SHARED_FOLDER, own_folder()]
+    return ([CLAUDE_CODE_FOLDER] if USE_CLAUDE_CODE_SKILLS else []) + [SHARED_FOLDER, own_folder()]
 
 
 def parse(path):
@@ -111,9 +116,9 @@ def discover():
                 log.warning("Skill %s: name %r doesn't follow the rules (still used)", path, name)
             if name != os.path.basename(folder):
                 log.info("Skill %s: name %r differs from its folder name", path, name)
-            if name in found:
-                log.warning("Skill %r in %s replaces the one in %s", name, folder,
-                            found[name]["folder"])
+            if name in found and found[name]["description"] != header["description"][:1024]:
+                log.info("Skill %r in %s replaces a different one in %s", name, folder,
+                         found[name]["folder"])
             found[name] = {"name": name, "description": header["description"][:1024],
                            "folder": folder, "path": path}
             if len(found) >= MAX_SKILLS:
@@ -121,14 +126,28 @@ def discover():
     return found
 
 
-def catalog():
-    """The part of his instructions that lists his skills ("" if none)."""
+def summary(description, limit=SUMMARY_CHARS):
+    """A description's first sentence, at most limit characters."""
+    first = re.split(r"(?<=[.!?])\s", " ".join(description.split()), 1)[0]
+    return first if len(first) <= limit else first[:limit].rsplit(" ", 1)[0] + "..."
+
+
+def catalog(compact=False):
+    """The part of his instructions that lists his skills ("" if none). It goes
+    with every message, so it's kept short: a one-sentence summary of each, or
+    only the names (compact, for Gemma's small memory). use_skill has the rest."""
     found = discover()
     if not found:
         return ""
-    lines = "\n".join(f"- {s['name']}: {s['description']}" for s in found.values())
+    if compact:
+        lines = "Skills: " + ", ".join(found) + "."
+    else:
+        lines = "\n".join(f"- {s['name']}: {summary(s['description'])}"
+                          for s in found.values())
+    match = ("might match a skill (by its name; list_skills describes them)" if compact
+             else "matches a skill's description")
     return ("\n\nSKILLS: extra know-how you've been given, each for particular "
-            "tasks. When a request matches a skill's description, call use_skill "
+            f"tasks. When a request {match}, call use_skill "
             "with its name BEFORE doing the task, then follow its instructions "
             "(they may tell you to read more of its files with read_skill_file, "
             "or to run its scripts: use the full paths it gives).\n" + lines)

@@ -409,3 +409,14 @@ def test_gemma_follows_a_skill(jarvis, fresh_memory, tmp_path, monkeypatch):
     main.reset_memory()
     main.handle("Please order tea for the office.")
     assert "office-tea-order" in used and "maple" in last_reply(), last_reply()
+
+
+def test_claude_remembers_the_gist_after_a_fresh_session(claude, monkeypatch):
+    """After a quiet spell JARVIS starts a fresh Claude session; the recap keeps
+    the thread."""
+    main.handle("My locker number at the gym is 4417. Just say okay.")
+    monkeypatch.setattr(main, "FRESH_SESSION_MINUTES", 20)
+    monkeypatch.setattr(main, "_last_asked", main.time.time() - 21 * 60)
+    assert main.refresh_idle_brain()
+    main.handle("What was my locker number again?")
+    assert "4417" in last_reply(), last_reply()

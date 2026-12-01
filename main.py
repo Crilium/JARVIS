@@ -73,7 +73,7 @@ def instructions(memory_budget=None, mind=None):
     if mind is not None:
         mind.clear()
         mind.update(ids)
-    return system_prompt() + text + skills.catalog()
+    return system_prompt() + text + skills.catalog(compact=memory_budget is not None)
 
 
 def with_reminders(user_input, mind):
@@ -283,7 +283,75 @@ def pick_model(user_input, full_model=False):
     return f"{model} ({category}: {reason})"
 
 
+# ---- A fresh Claude session after a quiet spell (saves Claude usage) ----
+# Every message re-sends the whole conversation so far, and once Claude's cache
+# of it has expired (after a few quiet minutes) the next message pays for all of
+# it in full. So after FRESH_SESSION_MINUTES with nothing asked, JARVIS starts a
+# new, empty session in the background. His long-term memory carries over as
+# always, and his first message afterwards gets a short recap of the last
+# exchanges, so "what was I saying?" still works.
+FRESH_SESSION_MINUTES = 20     # setting fresh_session_minutes (0 = never)
+_brain_lock = threading.Lock()  # a fresh start never happens mid-request
+_last_asked = None              # when Claude last answered (None: nothing since a fresh start)
+_recap = ""                     # recap for the first message of the fresh session
+
+
+def recap_of(chat, limit=900):
+    """The last few exchanges, short, for a fresh session's first message."""
+    lines = []
+    for message in reversed(chat[1:]):
+        if message["role"] in ("user", "assistant") and message.get("content"):
+            who = "User" if message["role"] == "user" else "You"
+            lines.append(f"{who}: {' '.join(message['content'].split())[:300]}")
+        if sum(len(line) for line in lines) > limit or len(lines) >= 4:
+            break
+    if not lines:
+        return ""
+    return ("(Earlier, before a quiet spell, for context only:\n"
+            + "\n".join(reversed(lines)) + ")\n")
+
+
+def refresh_idle_brain(now=None):
+    """Start a fresh Claude session if he's been idle long enough. True if done."""
+    global _last_asked, _recap
+    now = now or time.time()
+    if (not FRESH_SESSION_MINUTES or _last_asked is None or BUSY_WITH
+            or now - _last_asked < FRESH_SESSION_MINUTES * 60 or not brain.running()):
+        return False
+    if not _brain_lock.acquire(blocking=False):
+        return False
+    try:
+        log.info("Fresh Claude session after %.0f quiet minutes", (now - _last_asked) / 60)
+        _recap = recap_of(conversation)
+        brain.restart()
+        _last_asked = None
+        return True
+    finally:
+        _brain_lock.release()
+
+
+def _watch_for_quiet():
+    while not _shut_down:
+        time.sleep(60)
+        try:
+            refresh_idle_brain()
+        except Exception:
+            log.exception("Couldn't start a fresh Claude session")
+
+
 def ask_claude(user_input, note="", full_model=False):
+    """The Claude agent answers (one request at a time; see refresh_idle_brain)."""
+    global _last_asked, _recap
+    with _brain_lock:
+        if _recap:
+            note, _recap = _recap + note, ""
+        try:
+            return _ask_claude(user_input, note, full_model)
+        finally:
+            _last_asked = time.time()
+
+
+def _ask_claude(user_input, note="", full_model=False):
     """The Claude agent answers and acts. Its actions and approval questions are
     run here, one at a time, so they never talk over each other."""
     reply = Reply()
@@ -640,6 +708,19 @@ settings.register(
     "overwriting, sending, installing and anything unclear are always asked. "
     "OFF = ask about every command and file change.",
     "bool", lambda: permissions.ENABLED, lambda v: setattr(permissions, "ENABLED", v))
+settings.register(
+    "claude_code_skills",
+    "Also use the skills the user gave Claude Code (~/.claude/skills), so JARVIS "
+    "knows the same workflows.",
+    "bool", lambda: skills.USE_CLAUDE_CODE_SKILLS,
+    lambda v: setattr(skills, "USE_CLAUDE_CODE_SKILLS", v))
+settings.register(
+    "fresh_session_minutes",
+    "After this many quiet minutes JARVIS starts a fresh Claude conversation in the "
+    "background (with a short recap and his memories), which uses much less of the "
+    "user's Claude plan than carrying a long one. 0 = never.",
+    "number", lambda: FRESH_SESSION_MINUTES, _set_global("FRESH_SESSION_MINUTES"),
+    low=0, high=120)
 settings.register(
     "skills",
     "Use Agent Skills: folders of extra instructions (each with a SKILL.md) in "
@@ -1230,6 +1311,7 @@ def start_engines(ask_about_mic=True):
         names = " and ".join(f"your {label}" for label in finished[:3])
         say(f"While I was away, {names} finished, sir.")
     routines.start(events)   # morning briefing, email checks, meeting reminders...
+    threading.Thread(target=_watch_for_quiet, name="fresh-session", daemon=True).start()
 
 
 def main():
