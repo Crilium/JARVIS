@@ -41,10 +41,11 @@ SPEAK_REPLIES = True
 # without needing to say "JARVIS" again. Set 0 to always require his name.
 FOLLOW_UP_SECONDS = 6
 
-# When you cut in while JARVIS is talking with "JARVIS", "wait" or "hold on", he
-# pauses, listens, and then carries on from where he was instead of starting
-# over (unless you tell him to stop or change the subject). "Stop", "enough" and
-# "shut up" always stop him. False = any interruption stops him.
+# When you cut in while JARVIS is talking, he pauses and listens. Say something
+# and he deals with it, then carries on from where he was instead of starting
+# over (unless you tell him to drop it or change the subject). Say nothing and
+# he carries on, unless you cut in with "stop", "enough" or "shut up".
+# False = any interruption stops him.
 RESUME_AFTER_INTERRUPT = True
 PAUSE_SECONDS = 8      # how long he waits for you to speak before carrying on
 
@@ -239,13 +240,18 @@ class Reply:
         logfile.replied(self.signal or self.text or "(no reply)")
         LAST_REPLY = "" if self.signal else voice.strip_emotions(self.text).strip()
         if self.interrupted and not self.signal:
-            phrase = voice.INTERRUPT_PHRASE
-            if RESUME_AFTER_INTERRUPT and phrase not in voice.STOP_PHRASES:
-                # "JARVIS" / "wait" / "hold on": remember where he was, to carry on
-                CUT_OFF = {"phrase": phrase or "wait", "heard": self.heard,
-                           "written": LAST_REPLY}
-                print("(Paused - go ahead, or say nothing and I'll carry on.)\n")
-                return "paused"
+            phrase = voice.INTERRUPT_PHRASE or "wait"
+            stopped = phrase in voice.STOP_PHRASES
+            log.info("Cut off by %r after %d spoken sentence(s)", phrase, len(self.heard))
+            if RESUME_AFTER_INTERRUPT:
+                # Remember where he was, to carry on once the user has had their say
+                # (carry_on). Even after "stop": the word spotter often hears
+                # "wait" or "JARVIS" as "stop", and "stop, what does that mean?"
+                # still wants the rest afterwards.
+                CUT_OFF = {"phrase": phrase, "heard": self.heard, "written": LAST_REPLY}
+                print("(Stopped - go ahead.)\n" if stopped else
+                      "(Paused - go ahead, or say nothing and I'll carry on.)\n")
+                return "interrupted" if stopped else "paused"
             print("(Stopped - go ahead.)\n")
             return "interrupted"
         if self.signal == "ignored":
@@ -965,10 +971,10 @@ settings.register(
     "bool", lambda: voice.BARGE_IN, lambda v: setattr(voice, "BARGE_IN", v))
 settings.register(
     "resume_after_interrupt",
-    "When the user cuts in with 'JARVIS', 'wait', 'hold on' or 'pause', JARVIS pauses, "
-    "listens, and then carries on from where he was instead of starting over (unless "
-    "told to drop it). 'Stop', 'enough' and 'shut up' always stop him. OFF = any "
-    "interruption stops him.",
+    "When the user cuts in while JARVIS is talking, he pauses, listens, deals with "
+    "anything they say, and then carries on from where he was instead of starting "
+    "over (unless told to drop it). If they say nothing more he carries on, except "
+    "after 'stop', 'enough' or 'shut up'. OFF = any interruption stops him.",
     "bool", lambda: RESUME_AFTER_INTERRUPT,
     _set_global("RESUME_AFTER_INTERRUPT"))
 settings.register(
@@ -1013,9 +1019,9 @@ skills.confirm = lambda question: confirm(question)
 # COMMANDS
 # ==========================================
 
-def handle(user_input, uncertain=False, note=""):
+def handle(user_input, uncertain=False, note="", full_model=False):
     """Run one command or question. uncertain = JARVIS wasn't addressed by name.
-    note = context for the brain only. Returns "exit" (shut down), "ignored" (it
+    note = context for the brain only; full_model = skip model routing. Returns "exit" (shut down), "ignored" (it
     wasn't for him), "go on" (you were cut off mid-sentence), "paused" (you cut
     him off with "wait": see carry_on) or "done"."""
     global SPEAK_REPLIES
@@ -1070,7 +1076,7 @@ def handle(user_input, uncertain=False, note=""):
             say("Microphone updated.")
             return "done"
 
-    outcome = ask_jarvis(user_input, uncertain, note=note) or "done"
+    outcome = ask_jarvis(user_input, uncertain, full_model, note) or "done"
     if POWERING_DOWN:                 # the brain used power_down_jarvis
         return "exit"
     return outcome
@@ -1368,10 +1374,10 @@ CARRY_ON = ("(The user paused you and then said nothing more: carry on with your
 
 
 def carry_on():
-    """After the user paused JARVIS mid-reply ("JARVIS", "wait", "hold on"), listen
-    for what they want. Silence: he carries on from where he was. Words: he deals
-    with them first, then carries on, unless they've told him to drop it or
-    moved on. Returns (outcome, what the user said)."""
+    """After the user cut JARVIS off mid-reply, listen for what they want.
+    Silence: he carries on from where he was (but not after "stop"). Words: he
+    deals with them first, then carries on, unless they've told him to drop it
+    or moved on. Returns (outcome, what the user said)."""
     global CUT_OFF
     cut, CUT_OFF = CUT_OFF, None
     if not cut:
@@ -1386,8 +1392,12 @@ def carry_on():
     more = next_answer(timeout=PAUSE_SECONDS)
     try:
         Exposure.carried = cut.get("exposure")
+        if not more and cut["phrase"] in voice.STOP_PHRASES:
+            log.info("Stopped by %r and nothing more said: not carrying on", cut["phrase"])
+            return "done", ""
         if not more:
             print("(Carrying on.)")
+            log.info("Nothing said after the pause: carrying on")
             # (the full model, as routing would treat this as a quick message)
             return ask_jarvis(CARRY_ON, full_model=True, note=note) or "done", ""
         if DROP_IT.fullmatch(more.lower().strip(" .,!?")):
@@ -1395,7 +1405,9 @@ def carry_on():
             print(f"\nJARVIS: {profile.personalize('Very good, sir.')}\n")
             say("Very good, sir.")
             return "done", ""
-        return handle(more, note=note), more
+        log.info("Answering what was said after the pause, then carrying on")
+        # The full model: the quick one tends to answer and forget to go back
+        return handle(more, note=note, full_model=True), more
     finally:
         Exposure.carried = None            # never left over for an unrelated request
 
@@ -1405,8 +1417,8 @@ def hear_the_rest(outcome, said=""):
     nothing more comes, you'd finished after all: he answers what he heard
     rather than dropping it (that used to end in silence). If you paused him
     mid-reply, he listens and then carries on (carry_on)."""
-    while outcome in ("go on", "paused"):
-        if outcome == "paused":
+    while outcome in ("go on", "paused") or (outcome == "interrupted" and CUT_OFF):
+        if outcome in ("paused", "interrupted"):
             outcome, said = carry_on()
             continue
         face.state("listening")

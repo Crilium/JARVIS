@@ -246,14 +246,15 @@ def clean_for_speech(text):
 # microphone. Hearing one of them stops him mid-word (and main.py stops the brain
 # too). To avoid stopping himself when his own voice comes out of the speakers,
 # a word is ignored if it's in what he's saying right now.
-# "Stop"-type words end his reply; "JARVIS", "wait", "hold on" and "pause" only
-# pause it, and main.py has him carry on afterwards (setting resume_after_interrupt).
+# Afterwards main.py has him carry on from where he was (setting
+# resume_after_interrupt), unless it was a "stop"-type word and nothing more was said.
 
 BARGE_IN = True              # setting barge_in
 MUTED = False                # the app window's mic button: stop listening
 INTERRUPT_PHRASES = ["jarvis", "stop", "wait", "quiet", "enough", "cancel", "pause",
                      "hold on", "shut up", "be quiet", "that's enough"]
-# The interrupt phrases that mean "stop for good" rather than "hold on a moment"
+# The interrupt phrases that mean "stop" rather than "hold on a moment": if
+# nothing more is said after one of these, he doesn't carry on
 STOP_PHRASES = {"stop", "quiet", "enough", "cancel", "shut up", "be quiet", "that's enough"}
 INTERRUPTED = threading.Event()   # set when the user cut in; cleared per request
 INTERRUPT_PHRASE = ""             # the phrase the user cut in with

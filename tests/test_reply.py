@@ -91,14 +91,31 @@ def test_pausing_him_remembers_where_he_was(monkeypatch, phrase):
 
 
 @pytest.mark.parametrize("phrase", ["stop", "shut up", "that's enough", "cancel"])
-def test_stop_words_still_stop_him(monkeypatch, phrase):
-    main.CUT_OFF = None
-    assert cut_in(monkeypatch, phrase) == "interrupted" and main.CUT_OFF is None
+def test_stop_and_then_silence_stays_stopped(monkeypatch, phrase):
+    asked = []
+    assert cut_in(monkeypatch, phrase) == "interrupted"
+    monkeypatch.setattr(main, "next_answer", lambda **kwargs: "")
+    monkeypatch.setattr(main, "ask_jarvis", lambda *a, **kw: asked.append(a))
+    assert main.hear_the_rest("interrupted") == "done" and not asked
+    assert main.CUT_OFF is None
+
+
+def test_stop_and_then_a_question_still_carries_on(monkeypatch):
+    """"Stop" is often "wait" misheard, and "stop - what's that?" wants the rest."""
+    handled = []
+    cut_in(monkeypatch, "stop")
+    monkeypatch.setattr(main, "next_answer", lambda **kwargs: "what's a heat sink?")
+    monkeypatch.setattr(main, "handle", lambda text, **kw: handled.append((text, kw)) or "done")
+    assert main.hear_the_rest("interrupted") == "done"
+    assert "carry on with your earlier reply" in handled[0][1]["note"]
+    assert handled[0][1]["full_model"]     # the quick model forgets to go back
 
 
 def test_resuming_can_be_switched_off(monkeypatch):
     monkeypatch.setattr(main, "RESUME_AFTER_INTERRUPT", False)
+    main.CUT_OFF = None
     assert cut_in(monkeypatch, "wait") == "interrupted"
+    assert main.hear_the_rest("interrupted") == "interrupted"
 
 
 def test_silence_after_a_pause_means_carry_on(monkeypatch):
