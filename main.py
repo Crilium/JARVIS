@@ -218,21 +218,38 @@ class Reply:
             self.speaker.finish()
             self.speaker = voice.StreamingSpeaker() if speaking() else None
 
-    def close(self):
-        """Finish the reply. Returns the signal, if the brain sent one."""
+    def close(self, acted=False, failed=False):
+        """Finish the reply. Returns the signal, if the brain sent one.
+        acted = the brain did something (ran a tool) during this request.
+        failed = the brain broke down (its error is reported elsewhere)."""
         global LAST_REPLY
         self.pause()
-        logfile.replied(self.signal or self.text)
+        logfile.replied(self.signal or self.text or "(no reply)")
         LAST_REPLY = "" if self.signal else voice.strip_emotions(self.text).strip()
         if self.interrupted and not self.signal:
             print("(Stopped - go ahead.)\n")
             return "interrupted"
         if self.signal == "ignored":
+            # Shown in the window too, so silence never looks like he didn't hear
             print("(That didn't sound like it was for me - staying quiet.)\n")
+            face.note("That didn't sound like it was for me")
         elif self.signal == "quiet":
             print("(Nothing worth mentioning.)\n")
         elif self.signal == "go on":
             print("(Sounds like you weren't finished - listening for the rest.)")
+            face.note("Listening for the rest...")
+        elif not LAST_REPLY and not failed:
+            # The brain finished without a word (it happens, usually after an
+            # action). Never leave the user in silence wondering if he heard.
+            log.warning("The brain sent no reply (acted: %s)", acted)
+            LAST_REPLY = profile.personalize(
+                "Done, sir." if acted else
+                "Forgive me, sir, I lost my train of thought. Could you say that again?")
+            print(f"\nJARVIS: {LAST_REPLY}\n")
+            face.said(LAST_REPLY)
+            face.said_done()
+            if speaking():
+                voice.speak(LAST_REPLY)
         moods = [m.lower() for m in re.findall(r"\[\s*(\w+)\s*\]", self.text)
                  if m.lower() in voice.EMOTIONS]
         if SHOW_EMOTIONS and moods and not self.signal:
@@ -371,8 +388,11 @@ def _ask_claude(user_input, note="", full_model=False):
     plan_ok = False                      # the user approved this request's whole plan
     exposure = Exposure()                # outside/private content read so far
     loops = loop_guard.LoopGuard()       # stops the same call repeating endlessly
+    acted = False                        # Claude did something (used a tool)
+    answers = brain.ask(note + with_reminders(user_input, claude_mind))
+    failed = True                        # until Claude has finished answering
     try:
-        for item in brain.ask(note + with_reminders(user_input, claude_mind)):
+        for item in answers:
             if reply.interrupted:
                 brain.interrupt()        # the user cut in: stop thinking and acting too
             if item[0] == "text":
@@ -380,6 +400,7 @@ def _ask_claude(user_input, note="", full_model=False):
             elif item[0] == "step":
                 exposure.saw(item[1])    # Claude is using a tool (its own or ours)
                 face.tool(item[1])
+                acted = True
             elif item[0] == "tool":
                 _, name, args, answer = item
                 if reply.interrupted:    # don't start anything new after a "stop"
@@ -405,8 +426,10 @@ def _ask_claude(user_input, note="", full_model=False):
                     answer.put(refusal or run_action(name, args))
                     exposure.saw(name)
                     exposure.remembered |= name == "remember"
+        failed = False
     finally:
-        signal = reply.close()
+        answers.close()                  # if something went wrong, Claude is stopped too
+        signal = reply.close(acted, failed)
         log.info("Model: %s -> answered by %s", model,
                  ", ".join(brain.models_used) or "(no reply)")
     # Keep a copy so Gemma has the context if he has to take over
@@ -537,6 +560,7 @@ def ask_gemma(user_input, note="", learn=True):
     reply = Reply()
     exposure = Exposure()                # outside/private content read so far
     loops = loop_guard.LoopGuard()       # stops the same call repeating endlessly
+    acted = False                        # Gemma did something (used a tool)
     try:
         for _ in range(MAX_ACTIONS_PER_REQUEST):
             calls, said = [], ""
@@ -553,6 +577,7 @@ def ask_gemma(user_input, note="", learn=True):
                 conversation.append({"role": "assistant", "content": said})
                 break
             reply.pause()
+            acted = True
             conversation.append({"role": "assistant", "content": said, "tool_calls": calls})
             for call in calls:
                 fn = call.get("function", {})
@@ -563,14 +588,14 @@ def ask_gemma(user_input, note="", learn=True):
                 exposure.saw(name)
                 exposure.remembered |= name == "remember"
                 conversation.append({"role": "tool", "tool_name": name, "content": result})
-        signal = reply.close()
+        signal = reply.close(acted)
         if learn:
             learn_from(user_input, reply.text, signal, exposure)
         return signal
     except gemma.GemmaError as error:
         log.warning("Gemma failed: %s", error)
         del conversation[start:]          # forget the failed question
-        reply.close()
+        reply.close(failed=True)
         print(f"\nJARVIS: {error}\n")
         say(str(error))
         return None
@@ -1278,13 +1303,25 @@ tools.TOOLS.append({"type": "function", "function": {
     "parameters": {"type": "object", "properties": {}, "required": []}}})
 
 
-def hear_the_rest(outcome):
-    """If the brain said you were cut off mid-sentence, listen for the rest."""
+THAT_WAS_ALL = ("(The user didn't say any more after: \"{said}\". Answer it as best "
+                "you can, or ask what they meant. Don't reply [go on] this time.)")
+
+
+def hear_the_rest(outcome, said=""):
+    """If the brain said you were cut off mid-sentence, listen for the rest. If
+    nothing more comes, you'd finished after all: he answers what he heard
+    rather than dropping it (that used to end in silence)."""
     while outcome == "go on":
+        face.state("listening")
         more = voice.listen(timeout=6, show=False)
         if not more:
-            return "done"
+            if not said:
+                return "done"
+            print("(Nothing more - answering what I heard.)")
+            outcome = ask_jarvis(THAT_WAS_ALL.format(said=said)) or "done"
+            return "done" if outcome == "go on" else outcome   # never wait twice
         print(f"You (spoken): {more}")
+        said = f"{said} {more}".strip()
         outcome = handle(more)
     return outcome
 
@@ -1449,10 +1486,12 @@ def listen_loop():
     """Wait for his name (or typed messages, routines, reminders) and handle each
     request, until he's told to power down."""
     while True:
+        answering = False            # a request is being handled (vs. just listening)
         try:
             print('[Waiting for "JARVIS"...]')
             face.state("idle")
             source, text = voice.wait_for_wake_word(typed, events)
+            answering = True
             if source == "event":
                 outcome = run_event(text)       # JARVIS speaking up on his own
                 if outcome in ("quiet", "ignored"):
@@ -1474,7 +1513,7 @@ def listen_loop():
                             print("(Didn't catch anything.)\n")
                             continue
                     print(f"You (spoken): {text}")
-                outcome = hear_the_rest(handle(text, uncertain))
+                outcome = hear_the_rest(handle(text, uncertain), text)
 
             if outcome == "exit":
                 break
@@ -1490,7 +1529,7 @@ def listen_loop():
                 if not text:
                     break
                 print(f"You (spoken): {text}")
-                outcome = hear_the_rest(handle(text, uncertain=True))
+                outcome = hear_the_rest(handle(text, uncertain=True), text)
                 if outcome == "exit":
                     return
                 if outcome == "ignored":
@@ -1503,9 +1542,19 @@ def listen_loop():
             break
         except Exception as error:
             log.exception("Problem in the listening loop")
-            print(f"\nJARVIS: Microphone problem: {error}")
-            print("Retrying in 3 seconds...\n")
-            time.sleep(3)
+            if answering:
+                # Something broke while answering: say so, rather than just
+                # going quiet (this used to show only in the terminal)
+                print(f"\nJARVIS: Something went wrong with that request: {error}\n")
+                face.note("Something went wrong - see the log")
+                try:
+                    say("Forgive me, sir, something went wrong with that. Please try again.")
+                except Exception:
+                    log.exception("Couldn't say so, either")
+            else:
+                print(f"\nJARVIS: Microphone problem: {error}")
+                print("Retrying in 3 seconds...\n")
+                time.sleep(3)
 
 
 if __name__ == "__main__":
