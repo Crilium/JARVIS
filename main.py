@@ -41,6 +41,14 @@ SPEAK_REPLIES = True
 # without needing to say "JARVIS" again. Set 0 to always require his name.
 FOLLOW_UP_SECONDS = 6
 
+# When you cut in while JARVIS is talking, he pauses and listens. Say something
+# and he deals with it, then carries on from where he was instead of starting
+# over (unless you tell him to drop it or change the subject). Say nothing and
+# he carries on, unless you cut in with "stop", "enough" or "shut up".
+# False = any interruption stops him.
+RESUME_AFTER_INTERRUPT = True
+PAUSE_SECONDS = 8      # how long he waits for you to speak before carrying on
+
 # Print the moods JARVIS used under each reply, e.g. "(mood: amused -> warm)"
 SHOW_EMOTIONS = True
 
@@ -147,6 +155,7 @@ MAYBE_NOT_FOR_YOU = (
 
 
 LAST_REPLY = ""     # the text of JARVIS's last full reply (sent back to the phone)
+CUT_OFF = None      # where JARVIS was when the user paused him (see carry_on)
 CHANNEL = None      # "phone" while answering a message from the phone (telegram.py)
 
 
@@ -169,7 +178,9 @@ class Reply:
         self.held = ""             # words held back while deciding
         self.deciding = True
         self.signal = None         # "ignored" / "go on" if the brain sent one
+        self.heard = []            # sentences already spoken aloud
         voice.INTERRUPTED.clear()  # a new request: nobody has cut in yet
+        voice.INTERRUPT_PHRASE = ""
 
     @property
     def interrupted(self):
@@ -216,17 +227,31 @@ class Reply:
             self.started = False
         if self.speaker:
             self.speaker.finish()
+            self.heard += self.speaker.played
             self.speaker = voice.StreamingSpeaker() if speaking() else None
 
     def close(self, acted=False, failed=False):
-        """Finish the reply. Returns the signal, if the brain sent one.
+        """Finish the reply. Returns the signal, if the brain sent one, or
+        "paused" / "interrupted" if the user cut in.
         acted = the brain did something (ran a tool) during this request.
         failed = the brain broke down (its error is reported elsewhere)."""
-        global LAST_REPLY
+        global LAST_REPLY, CUT_OFF
         self.pause()
         logfile.replied(self.signal or self.text or "(no reply)")
         LAST_REPLY = "" if self.signal else voice.strip_emotions(self.text).strip()
         if self.interrupted and not self.signal:
+            phrase = voice.INTERRUPT_PHRASE or "wait"
+            stopped = phrase in voice.STOP_PHRASES
+            log.info("Cut off by %r after %d spoken sentence(s)", phrase, len(self.heard))
+            if RESUME_AFTER_INTERRUPT:
+                # Remember where he was, to carry on once the user has had their say
+                # (carry_on). Even after "stop": the word spotter often hears
+                # "wait" or "JARVIS" as "stop", and "stop, what does that mean?"
+                # still wants the rest afterwards.
+                CUT_OFF = {"phrase": phrase, "heard": self.heard, "written": LAST_REPLY}
+                print("(Stopped - go ahead.)\n" if stopped else
+                      "(Paused - go ahead, or say nothing and I'll carry on.)\n")
+                return "interrupted" if stopped else "paused"
             print("(Stopped - go ahead.)\n")
             return "interrupted"
         if self.signal == "ignored":
@@ -386,7 +411,7 @@ def _ask_claude(user_input, note="", full_model=False):
     reply = Reply()
     model = pick_model(user_input, full_model)
     plan_ok = False                      # the user approved this request's whole plan
-    exposure = Exposure()                # outside/private content read so far
+    exposure = Exposure.for_request()    # outside/private content read so far
     loops = loop_guard.LoopGuard()       # stops the same call repeating endlessly
     acted = False                        # Claude did something (used a tool)
     answers = brain.ask(note + with_reminders(user_input, claude_mind))
@@ -430,6 +455,8 @@ def _ask_claude(user_input, note="", full_model=False):
     finally:
         answers.close()                  # if something went wrong, Claude is stopped too
         signal = reply.close(acted, failed)
+        if signal == "paused":
+            CUT_OFF["exposure"] = exposure   # the continuation is the same answer
         log.info("Model: %s -> answered by %s", model,
                  ", ".join(brain.models_used) or "(no reply)")
     # Keep a copy so Gemma has the context if he has to take over
@@ -470,6 +497,15 @@ class Exposure:
     """What outside and private content one request has read, for prompt-injection
     safety (see SECURITY.md). Outside content (web pages, emails, files, the
     screen...) could hide instructions aimed at JARVIS."""
+
+    carried = None      # set by carry_on: a paused answer's exposure, for its continuation
+
+    @classmethod
+    def for_request(cls):
+        """A fresh record for a new request, or, when JARVIS is carrying on after
+        being paused, the one his interrupted answer had (it's the same answer)."""
+        exposure, cls.carried = cls.carried or cls(), None
+        return exposure
 
     def __init__(self):
         self.untrusted = False          # read any outside content
@@ -558,7 +594,7 @@ def ask_gemma(user_input, note="", learn=True):
                          "content": note + with_reminders(user_input, gemma_mind)})
     gemma.trim(conversation)
     reply = Reply()
-    exposure = Exposure()                # outside/private content read so far
+    exposure = Exposure.for_request()    # outside/private content read so far
     loops = loop_guard.LoopGuard()       # stops the same call repeating endlessly
     acted = False                        # Gemma did something (used a tool)
     try:
@@ -589,6 +625,8 @@ def ask_gemma(user_input, note="", learn=True):
                 exposure.remembered |= name == "remember"
                 conversation.append({"role": "tool", "tool_name": name, "content": result})
         signal = reply.close(acted)
+        if signal == "paused":
+            CUT_OFF["exposure"] = exposure   # the continuation is the same answer
         if learn:
             learn_from(user_input, reply.text, signal, exposure)
         return signal
@@ -932,6 +970,14 @@ settings.register(
     "'wait', 'hold on' or 'that's enough'. OFF = he always finishes what he's saying.",
     "bool", lambda: voice.BARGE_IN, lambda v: setattr(voice, "BARGE_IN", v))
 settings.register(
+    "resume_after_interrupt",
+    "When the user cuts in while JARVIS is talking, he pauses, listens, deals with "
+    "anything they say, and then carries on from where he was instead of starting "
+    "over (unless told to drop it). If they say nothing more he carries on, except "
+    "after 'stop', 'enough' or 'shut up'. OFF = any interruption stops him.",
+    "bool", lambda: RESUME_AFTER_INTERRUPT,
+    _set_global("RESUME_AFTER_INTERRUPT"))
+settings.register(
     "log_conversations",
     "Write what the user says and JARVIS's replies into his log file (for tracking "
     "down misunderstandings). OFF = the log only notes that something was said.",
@@ -973,10 +1019,11 @@ skills.confirm = lambda question: confirm(question)
 # COMMANDS
 # ==========================================
 
-def handle(user_input, uncertain=False):
+def handle(user_input, uncertain=False, note="", full_model=False):
     """Run one command or question. uncertain = JARVIS wasn't addressed by name.
-    Returns "exit" (shut down), "ignored" (it wasn't for him), "go on" (you were
-    cut off mid-sentence) or "done"."""
+    note = context for the brain only; full_model = skip model routing. Returns "exit" (shut down), "ignored" (it
+    wasn't for him), "go on" (you were cut off mid-sentence), "paused" (you cut
+    him off with "wait": see carry_on) or "done"."""
     global SPEAK_REPLIES
     command = user_input.lower().strip(" .,!?")
     logfile.heard(user_input, "not addressed" if uncertain else "to JARVIS")
@@ -1029,7 +1076,7 @@ def handle(user_input, uncertain=False):
             say("Microphone updated.")
             return "done"
 
-    outcome = ask_jarvis(user_input, uncertain) or "done"
+    outcome = ask_jarvis(user_input, uncertain, full_model, note) or "done"
     if POWERING_DOWN:                 # the brain used power_down_jarvis
         return "exit"
     return outcome
@@ -1307,11 +1354,73 @@ THAT_WAS_ALL = ("(The user didn't say any more after: \"{said}\". Answer it as b
                 "you can, or ask what they meant. Don't reply [go on] this time.)")
 
 
+# Ways of telling him, after pausing him, to drop what he was saying
+DROP_IT = re.compile(r"(jarvis,? )?(never ?mind|forget (it|about it)|drop it|skip it|"
+                     r"stop|cancel|enough|that's (enough|all|fine)|no(,| need)?,? "
+                     r"(thanks|thank you|that's fine)|leave it)(,? jarvis)?")
+
+CUT_OFF_NOTE = (
+    "(You were cut off mid-reply: the user said \"{phrase}\" while you were "
+    "talking. The last sentence they heard (perhaps not to the end) was: "
+    "\"{last}\". {rest}"
+    "If they want you to stop, drop it, or move on to something else, do what "
+    "they ask and don't go back to it. Otherwise, deal with what they said "
+    "briefly (answer a quick question, take a correction on board), then carry "
+    "on with your earlier reply from where you were cut off. Don't start over or "
+    "repeat what they already heard; a short link back (\"As I was saying, "
+    "sir...\") is fine. If what they said wasn't meant for you, just carry on.)\n")
+CARRY_ON = ("(The user paused you and then said nothing more: carry on with your "
+            "earlier reply from where you were cut off.)")
+
+
+def carry_on():
+    """After the user cut JARVIS off mid-reply, listen for what they want.
+    Silence: he carries on from where he was (but not after "stop"). Words: he
+    deals with them first, then carries on, unless they've told him to drop it
+    or moved on. Returns (outcome, what the user said)."""
+    global CUT_OFF
+    cut, CUT_OFF = CUT_OFF, None
+    if not cut:
+        return "done", ""
+    # The brain is told the last sentence the user heard, plus what it had
+    # written so far (it may have been stopped mid-thought, so it might not
+    # remember the unfinished part itself)
+    last = cut["heard"][-1] if cut["heard"] else "(nothing yet)"
+    written = cut["written"]
+    rest = (f"What you'd written so far: \"{written[-2000:]}\". " if written else "")
+    note = CUT_OFF_NOTE.format(phrase=cut["phrase"], last=last, rest=rest)
+    more = next_answer(timeout=PAUSE_SECONDS)
+    try:
+        Exposure.carried = cut.get("exposure")
+        if not more and cut["phrase"] in voice.STOP_PHRASES:
+            log.info("Stopped by %r and nothing more said: not carrying on", cut["phrase"])
+            return "done", ""
+        if not more:
+            print("(Carrying on.)")
+            log.info("Nothing said after the pause: carrying on")
+            # (the full model, as routing would treat this as a quick message)
+            return ask_jarvis(CARRY_ON, full_model=True, note=note) or "done", ""
+        if DROP_IT.fullmatch(more.lower().strip(" .,!?")):
+            logfile.heard(more, "to JARVIS")
+            print(f"\nJARVIS: {profile.personalize('Very good, sir.')}\n")
+            say("Very good, sir.")
+            return "done", ""
+        log.info("Answering what was said after the pause, then carrying on")
+        # The full model: the quick one tends to answer and forget to go back
+        return handle(more, note=note, full_model=True), more
+    finally:
+        Exposure.carried = None            # never left over for an unrelated request
+
+
 def hear_the_rest(outcome, said=""):
     """If the brain said you were cut off mid-sentence, listen for the rest. If
     nothing more comes, you'd finished after all: he answers what he heard
-    rather than dropping it (that used to end in silence)."""
-    while outcome == "go on":
+    rather than dropping it (that used to end in silence). If you paused him
+    mid-reply, he listens and then carries on (carry_on)."""
+    while outcome in ("go on", "paused") or (outcome == "interrupted" and CUT_OFF):
+        if outcome in ("paused", "interrupted"):
+            outcome, said = carry_on()
+            continue
         face.state("listening")
         more = voice.listen(timeout=6, show=False)
         if not more:
@@ -1493,7 +1602,7 @@ def listen_loop():
             source, text = voice.wait_for_wake_word(typed, events)
             answering = True
             if source == "event":
-                outcome = run_event(text)       # JARVIS speaking up on his own
+                outcome = hear_the_rest(run_event(text))   # JARVIS speaking up on his own
                 if outcome in ("quiet", "ignored"):
                     continue                    # nothing said: no need to listen for a reply
             else:
