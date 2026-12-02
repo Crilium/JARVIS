@@ -27,7 +27,7 @@ can't silently take over from the key.
 
 ## Actions that need the user's OK
 
-- Running commands (PowerShell/Bash), creating or editing files
+- Running commands (PowerShell), creating or editing files
 - Sending email, saving drafts, adding calendar events
 - Shutting down / restarting / sleeping the PC, force-closing apps
 - Clicking buttons like send / delete / buy / pay in apps, pressing Enter in chat apps
