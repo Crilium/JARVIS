@@ -290,6 +290,7 @@ class AgentBrain:
         self.interrupting = False         # asked Claude to stop the current answer
         self.model = None                 # model this session is set to (None = default)
         self.models_used = []             # models that answered the last request
+        self.unfinished = False           # a request was abandoned before Claude finished it
 
     def set_model(self, model):
         """Switch the model for the next message, inside the same session, so the
@@ -372,6 +373,7 @@ class AgentBrain:
         except OSError as error:
             raise AgentError(f"I couldn't start Claude Code: {error}")
         self.model = cloud.CODE_MODEL     # a new session starts on the usual model
+        self.interrupting = self.unfinished = False   # nothing left over in a new session
         proc = self.proc
         threading.Thread(target=self._read, args=(proc,), daemon=True).start()
         threading.Thread(target=self._read_errors, args=(proc,), daemon=True).start()
@@ -379,7 +381,9 @@ class AgentBrain:
     def _read(self, proc):
         for line in proc.stdout:
             try:
-                self.events.put(("event", json.loads(line)))
+                # Tagged with its process, so output from an old session (before
+                # a restart) is never mistaken for an answer to a new request
+                self.events.put(("event", json.loads(line), proc))
             except ValueError:
                 continue
         self.events.put(("exit", proc))
@@ -406,12 +410,45 @@ class AgentBrain:
             self.mcp.stop()
             self.mcp = None
 
+    def _clear_leftovers(self, wait=30):
+        """Throw away anything left from an earlier request that was abandoned
+        part-way, so it can't be mistaken for the answer to this one: wait for
+        that request's final result (Claude was asked to stop it), turning down
+        any action it still asks for. If it never comes, start a fresh session."""
+        deadline = time.time() + wait
+        while True:
+            try:
+                if self.unfinished:
+                    item = self.events.get(timeout=max(0.1, deadline - time.time()))
+                else:
+                    item = self.events.get_nowait()
+            except queue.Empty:
+                if self.unfinished:
+                    log.warning("An earlier request never finished; starting a fresh session")
+                    self.restart()
+                return
+            if item[0] == "tool":
+                _, name, _, answer = item
+                answer.put(json.dumps({"behavior": "deny", "message": "That request "
+                                       "was stopped."}) if name == "approve" else
+                           "Not done: that request was stopped.")
+            elif item[0] == "event" and item[2] is self.proc and \
+                    item[1].get("type") == "result":
+                if self.unfinished:
+                    self.unfinished = self.interrupting = False
+                    return                 # that was the end of the abandoned request
+            elif item[0] == "exit" and item[1] is self.proc:
+                self.proc = None
+                self.start()
+                return
+
     def ask(self, text):
         """Send one request. Yields ("text", piece) as Claude writes and
         ("tool", name, args, reply_queue) when JARVIS must act; put the result
         text on reply_queue. Raises AgentError if Claude can't answer."""
         if not self.running():
             self.start()
+        self._clear_leftovers()
         self.models_used = []
         message = {"type": "user", "message": {"role": "user", "content": text}}
         try:
@@ -421,11 +458,25 @@ class AgentBrain:
             self.proc = None
             raise AgentError("My connection to Claude dropped.")
 
+        self.turn_over = False            # Claude finished this request (or restarted)
+        try:
+            yield from self._answer()
+        finally:
+            if not self.turn_over and self.running():
+                # Stopped part-way (an error, or a limit): Claude may still be
+                # answering. Stop it, and throw its leftovers away before the
+                # next request, or they'd be taken as the next answer.
+                self.unfinished = True
+                self.interrupt()
+
+    def _answer(self):
+        """The events of the current request, until Claude's final result."""
         while True:
             try:
                 item = self.events.get(timeout=REQUEST_TIME_LIMIT)
             except queue.Empty:
                 self.restart()
+                self.turn_over = True              # a new session: nothing left over
                 raise AgentError("Claude took too long, so I stopped that request.")
             kind = item[0]
             if kind == "tool":
@@ -435,6 +486,8 @@ class AgentBrain:
                     self.proc = None
                     detail = getattr(self, "last_error", "")
                     raise AgentError(cloud.login_problem(detail) or "Claude stopped unexpectedly.")
+            elif item[2] is not self.proc:
+                continue                           # from an old session: not ours
             else:
                 event = item[1]
                 etype = event.get("type")
@@ -460,6 +513,7 @@ class AgentBrain:
                         event.get("rate_limit_info", {}).get("status") == "rejected":
                     raise AgentError("I've reached the Claude usage limit for now.")
                 elif etype == "result":
+                    self.turn_over = True
                     if self.interrupting:          # it stopped because we asked it to
                         self.interrupting = False
                         return
