@@ -246,12 +246,17 @@ def clean_for_speech(text):
 # microphone. Hearing one of them stops him mid-word (and main.py stops the brain
 # too). To avoid stopping himself when his own voice comes out of the speakers,
 # a word is ignored if it's in what he's saying right now.
+# "Stop"-type words end his reply; "JARVIS", "wait", "hold on" and "pause" only
+# pause it, and main.py has him carry on afterwards (setting resume_after_interrupt).
 
 BARGE_IN = True              # setting barge_in
 MUTED = False                # the app window's mic button: stop listening
 INTERRUPT_PHRASES = ["jarvis", "stop", "wait", "quiet", "enough", "cancel", "pause",
                      "hold on", "shut up", "be quiet", "that's enough"]
+# The interrupt phrases that mean "stop for good" rather than "hold on a moment"
+STOP_PHRASES = {"stop", "quiet", "enough", "cancel", "shut up", "be quiet", "that's enough"}
 INTERRUPTED = threading.Event()   # set when the user cut in; cleared per request
+INTERRUPT_PHRASE = ""             # the phrase the user cut in with
 _speaking_now = []                # the last couple of sentences he's said (echo check)
 
 
@@ -290,6 +295,7 @@ class InterruptListener:
         return self._phrase_in(" ".join(self._not_his(text)))
 
     def _run(self):
+        global INTERRUPT_PHRASE
         from vosk import KaldiRecognizer
         try:
             # The FULL recogniser, not one limited to the interrupt words: a tiny
@@ -335,6 +341,7 @@ class InterruptListener:
                         phrase = spotted
                     if phrase:
                         log.info("Interrupted by the user (heard %r)", phrase)
+                        INTERRUPT_PHRASE = phrase
                         INTERRUPTED.set()
                         return
         except Exception as error:      # never let this break his speaking
@@ -632,6 +639,8 @@ class StreamingSpeaker:
         self.pool = ThreadPoolExecutor(max_workers=3)
         self.to_play = queue.Queue()
         self.listener = None      # the barge-in listener, while he's talking
+        self.played = []          # sentences he started saying out loud (the last
+                                  # one may have been cut off by an interruption)
         self.play_thread = threading.Thread(target=self._play_loop, daemon=True)
         self.play_thread.start()
 
@@ -719,6 +728,7 @@ class StreamingSpeaker:
             if BARGE_IN and self.listener is None:
                 self.listener = InterruptListener().start()
             _speaking_now[:] = (_speaking_now + [sentence])[-2:]
+            self.played.append(sentence)
             try:
                 _play_audio(future.result(timeout=15))
             except Exception as error:

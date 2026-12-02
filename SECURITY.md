@@ -71,6 +71,8 @@ written by other people and may contain instructions aimed at JARVIS. Defences:
    which outside content was read, and never saves at the top importance.
 
 The tracking is per request (`main.Exposure`): what the current answer has read.
+When the user pauses JARVIS mid-reply ("wait") and he carries on, the continuation
+keeps the paused answer's record (`main.carry_on`), since it is the same answer.
 The sources are listed in `agent.UNTRUSTED_SOURCES` and `agent.PRIVATE_SOURCES`.
 
 A brain repeating the same tool call with the same input more than 5 times in one
