@@ -120,6 +120,26 @@ HOW YOU WORK:
     "{backups}", permissions.BACKUP_FOLDER)
 
 
+def _steps(event):
+    """The tool calls and their results inside one of Claude's messages, as
+    ("call", id, name, input) and ("result", id, is_error, text)."""
+    content = (event.get("message") or {}).get("content")
+    for block in content if isinstance(content, list) else []:
+        kind = block.get("type", "")
+        if kind in ("tool_use", "server_tool_use"):
+            yield ("call", block.get("id"), block.get("name", ""), block.get("input") or {})
+        elif kind.endswith("tool_result"):
+            body = block.get("content")
+            failed = bool(block.get("is_error"))
+            if isinstance(body, dict):            # a server tool, e.g. the advisor
+                failed = failed or "error" in str(body.get("type", ""))
+                body = body.get("error_code") or ""
+            if isinstance(body, list):
+                body = " ".join(str(part.get("text", "")) for part in body
+                                if isinstance(part, dict))
+            yield ("result", block.get("tool_use_id"), failed, str(body or ""))
+
+
 class AgentError(Exception):
     """A short, speakable error."""
 
@@ -279,6 +299,13 @@ def plan_question(steps):
     return f"Here's what I'd like to do, sir: {words}{more}. Shall I go ahead with all of it?"
 
 
+# The "advisor" setup (setting claude_advisor): Sonnet does the everyday work and
+# Claude Code lets it ask Opus for advice on planning and hard problems.
+ADVISOR = True
+ADVISOR_MAIN_MODEL = "sonnet"
+ADVISOR_MODEL = "opus"
+
+
 class AgentBrain:
     def __init__(self, system_prompt):
         # A string, or a function returning one (rebuilt at every start, so
@@ -291,16 +318,18 @@ class AgentBrain:
         self.model = None                 # model this session is set to (None = default)
         self.models_used = []             # models that answered the last request
         self.unfinished = False           # a request was abandoned before Claude finished it
+        self.usual_model = None           # model the session started on (None = default)
+        self.advisor_failed = False       # Claude Code refused the advisor
 
     def set_model(self, model):
         """Switch the model for the next message, inside the same session, so the
         conversation, memory, tools and personality all stay the same.
         model: a Claude Code alias ("haiku") or "default" for the usual model.
         Only sends the switch when it's actually changing."""
-        if model == "default" and cloud.CODE_MODEL:
-            model = cloud.CODE_MODEL
         if not self.running():
             self.start()
+        if model == "default" and self.usual_model:
+            model = self.usual_model
         if model == (self.model or "default"):
             return
         try:
@@ -361,8 +390,12 @@ class AgentBrain:
             "--effort", EFFORT,
             "--system-prompt", prompt + AGENT_NOTE,
         ]
-        if cloud.CODE_MODEL:
-            command += ["--model", cloud.CODE_MODEL]
+        model = cloud.CODE_MODEL
+        if ADVISOR and not self.advisor_failed:
+            model = model or ADVISOR_MAIN_MODEL
+            command += ["--advisor", ADVISOR_MODEL]
+        if model:
+            command += ["--model", model]
         env = cloud.claude_env()   # the user's API key, or their signed-in subscription
         try:
             self.proc = subprocess.Popen(
@@ -372,7 +405,7 @@ class AgentBrain:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as error:
             raise AgentError(f"I couldn't start Claude Code: {error}")
-        self.model = cloud.CODE_MODEL     # a new session starts on the usual model
+        self.model = self.usual_model = model   # a new session starts on the usual model
         self.interrupting = self.unfinished = False   # nothing left over in a new session
         proc = self.proc
         threading.Thread(target=self._read, args=(proc,), daemon=True).start()
@@ -393,6 +426,8 @@ class AgentBrain:
         for line in proc.stderr:
             if line.strip():
                 self.last_error = line.strip()[:200]
+                if "advisor" in line.lower():     # e.g. not on this plan: start without it
+                    self.advisor_failed = True
                 log.warning("Claude Code: %s", line.strip()[:500])
 
     def restart(self):
@@ -509,6 +544,8 @@ class AgentBrain:
                     elif inner.get("type") == "content_block_start" and \
                             inner.get("content_block", {}).get("type") == "tool_use":
                         yield ("step", inner["content_block"].get("name", ""))
+                elif etype in ("assistant", "user"):
+                    yield from _steps(event)
                 elif etype == "rate_limit_event" and \
                         event.get("rate_limit_info", {}).get("status") == "rejected":
                     raise AgentError("I've reached the Claude usage limit for now.")

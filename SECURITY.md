@@ -25,6 +25,9 @@ the user's personal Claude Code settings, hooks and MCP servers are never loaded
 In API-key mode it also gets its own config folder, so a saved Claude.ai login
 can't silently take over from the key.
 
+With the setting `claude_advisor` on, it is also started with `--advisor opus`:
+Claude may send the current conversation to a second Claude model for advice.
+
 ## Actions that need the user's OK
 
 - Running commands (PowerShell/Bash), creating or editing files
@@ -42,13 +45,21 @@ Commands and file changes are sorted into tiers (`jarvis/permissions.py`):
   Implied permission ends as soon as the request has read outside content, and
   never covers paths outside the user's own folders (Windows, program folders,
   AppData, hidden dot-folders, drive roots, JARVIS's own program and data).
-  Setting `implied_permissions` OFF asks about every change.
 - **Ask:** deleting, overwriting, forced moves, copying (which can overwrite),
   redirecting output into files, installing, network commands, running scripts or
   programs, .NET method calls, and anything JARVIS can't classify.
 
-With `approvals = all_at_once`, Claude lists every step that needs asking first
-and the user approves the whole list once (`request_approval`).
+The setting `ask_permission` (`main.ASK_PERMISSION`) sets how much is asked:
+
+- `every_step`: implied steps are asked too, each step on its own.
+- `every_change`: implied steps are asked too; Claude lists every step that needs
+  asking first and the user approves the whole list once (`request_approval`).
+- `risky_only` (default): the tiers above; asked steps go in one list per request.
+- `never`: nothing is asked, unless the request has read outside content (then
+  every non-free step is asked, as with the other levels). Files are still backed
+  up before edits. The web-fetch and settings/memory checks below still apply.
+
+Read-only steps are never asked at any level.
 
 ## Prompt injection
 

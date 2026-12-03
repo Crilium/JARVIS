@@ -14,7 +14,7 @@ Every command or file change is sorted into one of three tiers:
 
 main.approve_step makes the final call: implied permission ends as soon as the
 request has read outside content (it could hide instructions), and the
-"implied_permissions" setting turns it off.
+"ask_permission" setting decides how much is asked (main.ASK_PERMISSION).
 """
 
 import os
@@ -25,7 +25,6 @@ import time
 from . import profile
 
 FREE, IMPLIED, ASK = "free", "implied", "ask"
-ENABLED = True            # setting implied_permissions
 
 JARVIS_FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKUP_FOLDER = os.path.join(profile.DATA_DIR, "backups")

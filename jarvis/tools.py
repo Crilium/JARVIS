@@ -551,6 +551,27 @@ def power(action):
     return "Unknown power action."
 
 
+def phone_notify(title, text="", page=None):
+    """Send a notification to the PhoneBox panel on the phone (local agent, no key needed)."""
+    import json
+    import urllib.error
+    import urllib.request
+    body = {"title": str(title)[:80], "text": str(text)[:300], "level": "ok"}
+    if page:
+        body["page"] = str(page)
+    request = urllib.request.Request(
+        "http://127.0.0.1:8765/api/notify",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=3):
+            return "Sent to the phone."
+    except (urllib.error.URLError, OSError):
+        return "The PhoneBox agent isn't running on this PC, so nothing was sent to the phone."
+
+
 # ==========================================
 # TOOL LIST (what the AI sees)
 # ==========================================
@@ -570,11 +591,17 @@ def _tool(func, description, **params):
 FUNCTIONS = {f.__name__: f for f in (
     get_datetime, set_timer, open_app, close_app, open_website, web_search, spotify_search,
     volume, media, take_screenshot, look_at_screen, lock_computer, system_status,
-    open_folder, power,
+    open_folder, power, phone_notify,
 )}
 
 TOOLS = [
     _tool(get_datetime, "Get the current time and date."),
+    _tool(phone_notify, "Buzz Aaron's phone with a notification on the PhoneBox panel. Only "
+                        "when he asks to be reminded or alerted on his phone.",
+          title={"type": "string", "description": "Short heading, e.g. 'Tea'"},
+          text={"type": "string", "optional": True, "description": "Optional detail"},
+          page={"type": "string", "optional": True,
+                "description": "Optional PhoneBox page to switch to, e.g. 'feeds'"}),
     _tool(set_timer, "Set a countdown timer that alerts the user when it ends.",
           minutes={"type": "number", "description": "Length in minutes (0.5 = 30 seconds)"},
           label={"type": "string", "description": "What the timer is for, e.g. 'tea'",

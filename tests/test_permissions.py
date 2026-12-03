@@ -96,7 +96,7 @@ def answers(monkeypatch, tmp_path):
     asked = []
     monkeypatch.setattr(main, "confirm", lambda question: asked.append(question) or False)
     monkeypatch.setattr(permissions, "BACKUP_FOLDER", str(tmp_path / "backups"))
-    monkeypatch.setattr(permissions, "ENABLED", True)
+    monkeypatch.setattr(main, "ASK_PERMISSION", "risky_only")
     return asked
 
 
@@ -127,8 +127,31 @@ def test_implied_permission_ends_after_outside_content(answers):
     assert len(answers) == 1
 
 
-def test_setting_off_asks_every_change(answers, monkeypatch):
-    monkeypatch.setattr(permissions, "ENABLED", False)
+@pytest.mark.parametrize("level", ["every_step", "every_change"])
+def test_asking_levels_ask_every_change(answers, monkeypatch, level):
+    monkeypatch.setattr(main, "ASK_PERMISSION", level)
     assert not main.approve_step("PowerShell", {"command": "mkdir Holiday"}, False,
                                  main.Exposure())
     assert answers
+    assert main.approve_step("PowerShell", {"command": "dir"}, False, main.Exposure())
+    assert len(answers) == 1                     # reading is never asked
+
+
+def test_never_asks_nothing_but_still_guards_outside_content(answers, monkeypatch):
+    monkeypatch.setattr(main, "ASK_PERMISSION", "never")
+    risky = {"command": "Remove-Item x.txt", "description": "Delete x.txt"}
+    assert main.approve_step("PowerShell", risky, False, main.Exposure())
+    assert not answers
+    exposure = main.Exposure()
+    exposure.saw("WebFetch")                     # a web page could hide instructions
+    assert not main.approve_step("PowerShell", risky, False, exposure)
+    assert len(answers) == 1
+
+
+def test_plans_follow_the_level(answers, monkeypatch):
+    import queue
+    for level, asked, approved in [("every_step", 0, False), ("every_change", 1, False),
+                                   ("risky_only", 2, False), ("never", 2, False)]:
+        monkeypatch.setattr(main, "ASK_PERMISSION", level)
+        assert main.approve_plan(["Delete x.txt"], queue.Queue()) is approved
+        assert len(answers) == asked             # the plan is only asked about in the middle levels

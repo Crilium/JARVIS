@@ -21,7 +21,7 @@ import threading
 import time
 import winsound
 
-from . import face, fishspeech, profile
+from . import face, fishspeech, media, profile
 from .log import log
 
 
@@ -409,6 +409,14 @@ def _play_mp3(path):
 def _play_audio(path):
     if INTERRUPTED.is_set():
         return
+    media.hold()                  # pause any music while he talks
+    try:
+        _play_clip(path)
+    finally:
+        media.release()
+
+
+def _play_clip(path):
     face.state("speaking")
     if path.endswith(".wav"):
         import wave
@@ -548,7 +556,11 @@ def _speak_offline(text):
     engine = pyttsx3.init()
     engine.setProperty("rate", 185)
     engine.say(text)
-    engine.runAndWait()
+    media.hold()
+    try:
+        engine.runAndWait()
+    finally:
+        media.release()
 
 
 def speak(text):
@@ -938,22 +950,32 @@ def learn_voice(say=print):
     import numpy as np
     if not os.path.isdir(SPEAKER_MODEL):
         return "The speaker model isn't installed (see the speaker folder in voice.py)."
+    def tell(text):
+        """Show a line in the terminal and in the app window."""
+        print(f"\n  {text}")
+        face.note(text)
+
     vectors = []
     for number, sentence in enumerate(ENROL_SENTENCES, 1):
-        print(f'\n  {number}/{len(ENROL_SENTENCES)}  Please read aloud:  "{sentence}"')
+        tell(f'{number}/{len(ENROL_SENTENCES)}  Please read aloud:  "{sentence}"')
         _, pcm = listen(timeout=15, show=False, raw=True)
         vector, frames = _voiceprint(pcm) if pcm else (None, 0)
         if vector is None or frames < MIN_VOICE_FRAMES:
-            print("     (Didn't catch enough of that - moving on.)")
+            tell("(Didn't catch enough of that - moving on.)")
             continue
         vectors.append(vector)
-        print("     Got it.")
+        tell("Got it.")
     if len(vectors) < 2:
         return "I didn't hear enough to learn your voice. Let's try again later."
     with open(VOICEPRINT_FILE, "w", encoding="utf-8") as f:
         json.dump({"vector": np.mean(vectors, axis=0).tolist(), "samples": len(vectors)}, f)
     log.info("Learned the user's voice from %d sentences", len(vectors))
     return f"I've learned your voice from {len(vectors)} sentences."
+
+
+# Set when the user answers a question another way (the app's Yes/No buttons),
+# so listen() stops waiting for a spoken answer. Cleared before each question.
+STOP_LISTENING = threading.Event()
 
 
 def listen(timeout=LISTEN_TIMEOUT, show=True, raw=False):
@@ -973,6 +995,8 @@ def listen(timeout=LISTEN_TIMEOUT, show=True, raw=False):
     started = time.time()
     with _open_mic(audio):
         while True:
+            if STOP_LISTENING.is_set():        # answered another way (a button)
+                return ("", b"") if raw else ""
             chunk = audio.get()
             recorded.append(chunk)
             if recognizer.AcceptWaveform(chunk):

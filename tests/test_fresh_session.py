@@ -48,5 +48,44 @@ def test_recap_goes_with_the_next_message_once(monkeypatch):
 
 def test_recap_is_short():
     chat = [{"role": "system", "content": ""}] + [
-        {"role": r, "content": "word " * 400} for r in ("user", "assistant") * 5]
-    assert len(main.recap_of(chat)) < 1400 and main.recap_of(chat[:1]) == ""
+        {"role": r, "content": "word " * 400} for r in ("user", "assistant") * 20]
+    assert len(main.recap_of(chat)) < 3600 and main.recap_of(chat[:1]) == ""
+
+
+def test_recap_covers_about_ten_questions():
+    chat = [{"role": "system", "content": ""}] + [
+        {"role": r, "content": f"{r} {n}"} for n in range(15) for r in ("user", "assistant")]
+    recap = main.recap_of(chat)
+    assert "user 5" in recap and "assistant 14" in recap and "user 4" not in recap
+
+
+def chat_about_the_dentist(monkeypatch):
+    monkeypatch.setattr(main, "conversation", [
+        {"role": "system", "content": "..."},
+        {"role": "user", "content": "The dentist is Tuesday at 3, password hunter2x"},
+        {"role": "assistant", "content": "Noted, sir."}])
+    monkeypatch.setattr(main, "_recap", "")
+
+
+def test_recap_survives_a_restart(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "RECAP_FILE", str(tmp_path / "recap.json"))
+    monkeypatch.setattr(main.cloud, "PRIVATE_MODE", False)
+    chat_about_the_dentist(monkeypatch)
+    main.save_recap()
+    main.conversation[1:] = []                       # restarted: nothing in mind
+    main.load_recap()
+    assert "Tuesday at 3" in main._recap
+
+
+def test_no_recap_kept_in_private_mode_or_when_old(monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "RECAP_FILE", str(tmp_path / "recap.json"))
+    chat_about_the_dentist(monkeypatch)
+    monkeypatch.setattr(main.cloud, "PRIVATE_MODE", True)
+    main.save_recap()
+    main.load_recap()
+    assert main._recap == ""
+    monkeypatch.setattr(main.cloud, "PRIVATE_MODE", False)
+    main.save_recap()
+    monkeypatch.setattr(main.time, "time", lambda: 10 ** 11)   # far in the future
+    main.load_recap()
+    assert main._recap == ""

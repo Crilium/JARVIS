@@ -108,7 +108,8 @@ class AppServer:
                 "brain": self.core.BRAIN, "connection": cloud.CONNECTION,
                 "claude_code": bool(cloud.find_claude_code()),
                 "api_key_saved": bool(cloud.get_api_key()),
-                "face": face.current, "face_style": self.core.FACE, **self._ollama()}
+                "face": face.current, "face_style": self.core.FACE,
+                "ui": self.core.ui_prefs(), **self._ollama()}
 
     def _ollama(self):
         try:
@@ -193,6 +194,11 @@ class AppServer:
         if text:
             self.core.typed.put(text)
         return {"ok": bool(text)}
+
+    def api_answer(self, body):
+        """The Yes/No buttons on one of JARVIS's questions."""
+        self.core.answer_by_button(bool(body.get("yes")))
+        return {"ok": True}
 
     def api_mute(self, body):
         voice.MUTED = bool(body.get("muted"))

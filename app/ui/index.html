@@ -126,21 +126,35 @@
     </div>
   </section>
 
+  <!-- ===================== YES/NO QUESTION ===================== -->
+  <section id="ask" class="hidden" role="alertdialog" aria-labelledby="ask-text">
+    <span class="w-tab">Permission</span>
+    <p id="ask-text"></p>
+    <p class="hint">Click, or just say yes or no.</p>
+    <div class="buttons"><button id="ask-no" type="button">No</button>
+      <button id="ask-yes" type="button" class="primary">Yes</button></div>
+  </section>
+
   <!-- ===================== SETTINGS ===================== -->
   <section id="settings" class="overlay hidden" aria-label="Settings">
     <div class="panel wide">
       <div class="setup-head"><span class="w-tab">Settings</span><button id="close-settings" class="icon" aria-label="Close">&times;</button></div>
-      <div class="group">
-        <h2>Microphone</h2>
-        <select id="set-mic"></select>
+      <div id="settings-tabs" class="tabs" role="tablist"></div>
+      <div id="settings-list" class="group"></div>
+      <!-- Moved into their tabs (Listening / Brain) by app.js -->
+      <div id="set-mic-box" class="setting">
+        <div class="name">Microphone</div><div class="desc">Which microphone JARVIS listens with.</div>
+        <div class="control"><select id="set-mic"></select></div>
       </div>
-      <div class="group">
-        <h2>Claude API key</h2>
-        <div class="row"><input id="set-key" type="password" placeholder="Paste a new key (sk-ant-...)" autocomplete="off">
+      <div id="set-key-box" class="setting">
+        <div class="name">Claude API key</div><div class="desc" id="set-key-status">Paste a new key to replace the saved one.</div>
+        <div class="control row"><input id="set-key" type="password" placeholder="sk-ant-..." autocomplete="off">
           <button id="save-key">Save</button></div>
-        <p class="hint" id="set-key-status"></p>
       </div>
-      <div class="group"><h2>Everything else</h2><div id="settings-list"></div></div>
+      <div id="set-preview-box" class="setting">
+        <div class="name">Preview sounds</div><div class="desc">Plays each of JARVIS's little sounds in turn.</div>
+        <div class="control"><button id="preview-sounds" type="button">Play</button></div>
+      </div>
       <p class="hint">Changes save straight away.</p>
     </div>
   </section>

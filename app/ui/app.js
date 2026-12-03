@@ -14,7 +14,26 @@ async function api(action, body = {}) {
 // The memory constellation (setting "face"), or the particle orb from the orb
 // folder; if neither can run (no WebGL), a simple glow.
 let orb = null;
-const faceStyle = (await api("state")).face_style;
+const firstState = await api("state");
+const faceStyle = firstState.face_style;
+
+// ---------------- sound effects and animations (settings) ----------------
+const { sounds, setSoundPrefs } = await import("/sounds.js");
+function applyUiPrefs(prefs) {
+  if (!prefs) return;
+  setSoundPrefs(prefs);
+  document.documentElement.classList.toggle("no-anim", !prefs.animations);
+}
+applyUiPrefs(firstState.ui);
+document.addEventListener("click", (event) => {         // every button clicks softly
+  if (event.target.closest("button:not([type=submit])")) sounds.click();   // Send has its own
+});
+$("preview-sounds")?.addEventListener("click", async () => {   // play each sound in turn
+  for (const name of ["listening", "thinking", "ask", "click", "sent", "widget"]) {
+    sounds[name]();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+});
 try {
   if (faceStyle === "orb") {
     const { createOrb } = await import("/face/orb.js");
@@ -62,21 +81,103 @@ function addMessage(kind, text) {
   return el;
 }
 
+// ---------------- the activity box: what he's doing for this request ----------------
+const MARKS = { running: "", ok: "\u2713", failed: "\u2717", skipped: "\u2013" };
+let job = null;              // { box, head, since, waiting, steps: Map }
+let jobClock = null;
+let faceState = "idle";      // what the pill goes back to afterwards
+const seconds = (since) => `${Math.round((Date.now() - since) / 1000)}s`;
+function el(cls, text = "") {
+  const node = document.createElement("div");
+  node.className = cls;
+  node.textContent = text;          // text only: steps can contain outside text
+  return node;
+}
+function startJob() {
+  if (job) endJob("Stopped");
+  const box = el("activity running");
+  const head = el("head");
+  box.append(head);
+  $("transcript").append(box);
+  job = { box, head, since: Date.now(), waiting: false, steps: new Map() };
+  jobClock = setInterval(drawJob, 1000);
+  drawJob();
+  $("transcript").scrollTop = $("transcript").scrollHeight;
+}
+function drawJob() {
+  if (!job) return;
+  const running = [...job.steps.values()].filter((step) => !step.done);
+  const now = job.waiting ? "Waiting for your OK"
+    : running.length ? running[running.length - 1].label
+    : job.steps.size ? "Working" : "Thinking";
+  job.head.textContent = `${job.waiting ? now : job.steps.size ? "Working" : "Thinking"}... ${seconds(job.since)}`;
+  for (const step of running) step.time.textContent = seconds(step.since);
+  if (status === "ready") showStatus(now, "thinking");
+}
+function addStep({ id, label }) {
+  if (!job) startJob();            // the page opened part-way through
+  const row = el("step running");
+  const mark = el("mark", MARKS.running);
+  const time = el("time");
+  row.append(mark, el("label", label), time);
+  job.box.append(row);
+  job.steps.set(id, { label, row, mark, time, since: Date.now(), done: false });
+  drawJob();
+  $("transcript").scrollTop = $("transcript").scrollHeight;
+}
+function finishStep({ id, outcome, detail }) {
+  const step = job && job.steps.get(id);
+  if (!step) return;
+  step.done = true;
+  step.row.className = `step ${outcome}`;
+  step.mark.textContent = MARKS[outcome];
+  step.time.textContent = "";
+  if (detail) step.row.append(el("detail", detail));
+  drawJob();
+}
+function endJob(summary) {
+  if (!job) return;
+  clearInterval(jobClock);
+  if (summary) {
+    const bad = [...job.box.querySelectorAll(".step.failed")].length || summary === "Something went wrong";
+    job.box.className = `activity ${bad ? "failed" : "done"}`;
+    job.head.textContent = `${summary} (${seconds(job.since)})`;
+  } else job.box.remove();         // nothing was done: no box to keep
+  job = null;
+  if (status === "ready") showStatus(LABELS[faceState] || faceState, faceState);
+}
+function showRequest({ phase, summary }) {
+  if (phase === "start") startJob();
+  else if (phase === "end") endJob(summary);
+  else if (job) { job.waiting = phase === "waiting"; drawJob(); }
+}
+
 // ---------------- live events from JARVIS ----------------
 const events = new EventSource(`/events?token=${encodeURIComponent(window.JARVIS_TOKEN)}`);
 events.onmessage = (message) => {
   const { type, value } = JSON.parse(message.data);
   if (type === "state") {
     showFace(value);
+    faceState = value;
+    if (value === "listening") sounds.listening();
+    else if (value === "thinking") sounds.thinking();
     if (status === "ready") showStatus(LABELS[value] || value, value);
+    drawJob();                       // while he works, the pill shows the step
   } else if (type === "level") {
     if (orb) orb.setLevel(value[0], value[1]);
   } else if (type === "memory") {
     if (orb && orb.onMemory) orb.onMemory(value.kind, value.data);
   } else if (type === "tool") {
     if (orb && orb.onTool) orb.onTool(value);
+  } else if (type === "request") {
+    showRequest(value);
+  } else if (type === "step") {
+    addStep(value);
+  } else if (type === "step_done") {
+    finishStep(value);
   } else if (type === "status") {
     status = value;
+    if (value !== "ready") endJob("Stopped");
     if (value === "ready") showStatus(LABELS.idle);
     else showStatus(value.charAt(0).toUpperCase() + value.slice(1));
     if (value === "ready" || value === "starting") hideSetupWhenStarted();
@@ -91,13 +192,32 @@ events.onmessage = (message) => {
     current = null;
   } else if (type === "note") {
     addMessage("note", value);
+  } else if (type === "ask") {
+    if (value) sounds.ask();
+    showQuestion(value);
+  } else if (type === "ui") {
+    applyUiPrefs(value);
   } else if (type === "widget") {
+    if (value.action === "open" && !value.quiet) sounds.widget();
     widgets.handle(value);
   } else if (type === "download") {
     showDownload(value);
   }
 };
-events.onerror = () => showStatus("Reconnecting...");
+events.onerror = () => { endJob("Connection lost"); showStatus("Reconnecting..."); };
+
+// ---------------- yes/no questions (asking permission) ----------------
+// JARVIS asks out loud too: answer by voice, or with these buttons.
+function showQuestion(question) {
+  $("ask").classList.toggle("hidden", !question);
+  if (question) { $("ask-text").textContent = question; $("ask-yes").focus(); }
+}
+async function answerQuestion(yes) {
+  showQuestion(null);
+  await api("answer", { yes });
+}
+$("ask-yes").addEventListener("click", () => answerQuestion(true));
+$("ask-no").addEventListener("click", () => answerQuestion(false));
 
 // ---------------- typing and the mic ----------------
 $("composer").addEventListener("submit", async (event) => {
@@ -105,6 +225,7 @@ $("composer").addEventListener("submit", async (event) => {
   const text = $("message").value.trim();
   if (!text) return;
   $("message").value = "";
+  sounds.sent();
   await api("send", { text });
 });
 let muted = false;
@@ -232,20 +353,57 @@ $("s-finish").addEventListener("click", async () => {
 $("open-settings").addEventListener("click", openSettings);
 $("close-settings").addEventListener("click", () => $("settings").classList.add("hidden"));
 
+// Which tab each setting goes in ("mic" and "api_key" are the boxes in index.html).
+// Anything not listed lands in the last tab, so a new setting never goes missing.
+const TABS = [
+  ["General", ["user_name", "call_me", "log_conversations"]],
+  ["Look & sound", ["face", "show_orb", "show_moods", "animations", "sound_effects", "sound_volume", "preview_sounds"]],
+  ["Brain", ["brain", "claude_connection", "api_key", "claude_effort", "model_routing", "claude_advisor",
+             "local_model", "deep_thinking", "fresh_session_minutes", "private_mode", "cloud_eyes"]],
+  ["Voice", ["voice_replies", "pause_media", "voice_engine", "speaking_speed",
+             "fish_speech_folder", "fish_voice_sample", "fish_compile"]],
+  ["Listening", ["mic", "speech_hints", "pause_seconds", "follow_up_seconds", "barge_in",
+                 "resume_after_interrupt", "only_my_voice", "voice_match"]],
+  ["Permissions", ["ask_permission", "real_mouse"]],
+  ["Memory & skills", ["semantic_memory", "auto_remember", "skills", "claude_code_skills"]],
+  ["Proactive & phone", ["proactive", "meeting_reminder_minutes", "email_watch_minutes",
+                         "curiosity", "curiosity_quiet_hours", "phone_messages", "phone_alerts"]],
+];
+let settingsTab = 0;
+// Kept here: while another tab is showing, these boxes aren't in the page
+const micBox = $("set-mic-box"), keyBox = $("set-key-box"), previewBox = $("set-preview-box");
+const micSelect = $("set-mic"), keyInput = $("set-key"), keyStatus = $("set-key-status");
+
 async function openSettings() {
   $("settings").classList.remove("hidden");
   const mics = await api("mics");
-  $("set-mic").innerHTML = "";
-  mics.forEach((mic) => $("set-mic").append(new Option(mic.name, mic.name, false, mic.saved)));
-  const list = await api("settings");
-  $("settings-list").innerHTML = "";
-  for (const s of list) $("settings-list").append(settingRow(s));
+  micSelect.innerHTML = "";
+  mics.forEach((mic) => micSelect.append(new Option(mic.name, mic.name, false, mic.saved)));
+  const rows = { mic: micBox, api_key: keyBox, preview_sounds: previewBox };
+  for (const s of await api("settings")) rows[s.name] = settingRow(s);
+  const panels = TABS.map(([, names]) => names.filter((n) => rows[n]).map((n) => rows[n]));
+  const listed = new Set(TABS.flatMap(([, names]) => names));
+  for (const name in rows) if (!listed.has(name)) panels.at(-1).push(rows[name]);
+
+  const show = (i) => {
+    settingsTab = i;
+    $("settings-tabs").querySelectorAll("button").forEach((b, j) => b.setAttribute("aria-selected", i === j));
+    $("settings-list").replaceChildren(...panels[i]);
+  };
+  $("settings-tabs").replaceChildren(...TABS.map(([title], i) => {
+    const tab = Object.assign(document.createElement("button"), { type: "button", textContent: title });
+    tab.setAttribute("role", "tab");
+    tab.addEventListener("click", () => show(i));
+    return tab;
+  }));
+  show(settingsTab);
 }
-$("set-mic").addEventListener("change", () => api("set_mic", { name: $("set-mic").value }));
+micSelect.addEventListener("change", () => api("set_mic", { name: micSelect.value }));
 $("save-key").addEventListener("click", async () => {
-  const result = await api("save_api_key", { api_key: $("set-key").value.trim() });
-  $("set-key-status").textContent = result.error || "Saved.";
-  if (!result.error) $("set-key").value = "";
+  const result = await api("save_api_key", { api_key: keyInput.value.trim() });
+  keyStatus.textContent = result.error || "Saved.";
+  keyStatus.classList.toggle("error", !!result.error);
+  if (!result.error) keyInput.value = "";
 });
 
 function nice(name) { return name.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()); }

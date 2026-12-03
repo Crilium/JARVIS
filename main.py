@@ -10,18 +10,21 @@ J.A.R.V.I.S - run this file to start him.
 
 import atexit
 import json
+import os
 import queue
 import re
 import sys
 import threading
 import time
 
-from jarvis import (agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance,
-                    learner, loop_guard, memory, permissions, profile, router, routines, settings,
+from jarvis import (activity, agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance,
+                    learner, loop_guard, media, memory, permissions, profile, router, routines, settings,
                     skills, telegram, tools, voice, widgets)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
+
+START_FOLDER = os.getcwd()   # where JARVIS was started from (a restart starts there too)
 
 # ==========================================
 # JARVIS CONFIGURATION
@@ -52,11 +55,22 @@ PAUSE_SECONDS = 8      # how long he waits for you to speak before carrying on
 # Print the moods JARVIS used under each reply, e.g. "(mood: amused -> warm)"
 SHOW_EMOTIONS = True
 
-# How the Claude brain gets your OK for commands, file changes, emails and
-# calendar events: "all_at_once" = he lists everything he's about to do and asks
-# once; "one_by_one" = he asks before each step. Say e.g. "you don't have to ask
-# me every time" or "ask me before each step".
-APPROVALS = "all_at_once"
+# The app window's little sounds (a chime when he listens, a ping when he asks
+# something...) and animations (settings sound_effects, sound_volume, animations)
+SOUND_EFFECTS = True
+SOUND_VOLUME = 0.4
+ANIMATIONS = True
+
+# How often the Claude brain asks for your OK before commands, file changes,
+# emails and calendar events (setting ask_permission), most to least:
+#   every_step   ask before each change, one at a time
+#   every_change ask about every change, all in one list per request
+#   risky_only   harmless, undoable changes just happen (edits are backed up);
+#                risky ones are asked, in one list per request
+#   never        just do it. Still asks if he's read something from outside (a web
+#                page, email, file) in that request, as it could be steering him.
+PERMISSION_LEVELS = ["every_step", "every_change", "risky_only", "never"]
+ASK_PERMISSION = "risky_only"
 
 # Safety limit on how many rounds of PC actions Gemma may take for one request
 MAX_ACTIONS_PER_REQUEST = 12
@@ -103,7 +117,9 @@ def use_agent():
 
 
 def reset_memory():
+    global _recap
     del conversation[1:]
+    _recap = ""          # forget the recap from last time too
     if brain.running():
         brain.restart()   # a fresh Claude session with no memory
 
@@ -289,6 +305,24 @@ def run_action(name, args):
     return result
 
 
+# Built-in commands ("learn my voice", "voice off"...) are handled without the
+# brain. They're kept here and passed on with the next request, so he knows
+# what just happened ("can you do that again?").
+_BUILT_IN_DONE = []
+
+
+def built_in_done(said, reply):
+    _BUILT_IN_DONE.append(f'the user said "{said}" and you replied "{reply}"')
+
+
+def handled_without_brain():
+    """A note about built-in commands since the last request (then forgotten)."""
+    if not _BUILT_IN_DONE:
+        return ""
+    done, _BUILT_IN_DONE[:] = "; ".join(_BUILT_IN_DONE), []
+    return f"(Since the last message, handled by a built-in command: {done}.)\n"
+
+
 def ask_jarvis(user_input, uncertain=False, full_model=False, note=""):
     """One request. uncertain = JARVIS wasn't addressed by name, so the brain also
     judges whether it was meant for him. full_model = skip model routing (routines,
@@ -298,6 +332,7 @@ def ask_jarvis(user_input, uncertain=False, full_model=False, note=""):
     global BUSY_WITH
     tools.LAST_USER_TEXT = user_input
     face.state("thinking")
+    note = handled_without_brain() + note
     note += MAYBE_NOT_FOR_YOU if uncertain else ""
     desktop.start_request()
     BUSY_WITH = "working on a request"
@@ -350,19 +385,45 @@ _last_asked = None              # when Claude last answered (None: nothing since
 _recap = ""                     # recap for the first message of the fresh session
 
 
-def recap_of(chat, limit=900):
-    """The last few exchanges, short, for a fresh session's first message."""
+RECAP_FILE = profile.data_file("recap.json")   # the recap kept between restarts
+RECAP_HOURS = 24                               # an older recap isn't used
+
+
+def recap_of(chat, limit=3000, most=20):
+    """The last exchanges (up to about 10 questions and answers), each shortened,
+    for a fresh session's first message."""
     lines = []
     for message in reversed(chat[1:]):
         if message["role"] in ("user", "assistant") and message.get("content"):
             who = "User" if message["role"] == "user" else "You"
             lines.append(f"{who}: {' '.join(message['content'].split())[:300]}")
-        if sum(len(line) for line in lines) > limit or len(lines) >= 4:
+        if sum(len(line) for line in lines) > limit or len(lines) >= most:
             break
     if not lines:
         return ""
-    return ("(Earlier, before a quiet spell, for context only:\n"
+    return ("(Earlier conversation, for context only:\n"
             + "\n".join(reversed(lines)) + ")\n")
+
+
+def save_recap():
+    """Keep the recap for next time JARVIS starts (not in private mode; secrets
+    hidden). Kept in his data folder, like his memories."""
+    from jarvis import redact
+    recap = "" if cloud.PRIVATE_MODE else redact.strip(recap_of(conversation) or _recap)
+    with open(RECAP_FILE, "w", encoding="utf-8") as f:
+        json.dump({"time": time.time(), "recap": recap}, f)
+
+
+def load_recap():
+    """The recap from last time, if it's recent: sent with the first message."""
+    global _recap
+    try:
+        with open(RECAP_FILE, encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return
+    if time.time() - saved.get("time", 0) < RECAP_HOURS * 3600:
+        _recap = saved.get("recap", "")
 
 
 def refresh_idle_brain(now=None):
@@ -416,12 +477,17 @@ def _ask_claude(user_input, note="", full_model=False):
     acted = False                        # Claude did something (used a tool)
     answers = brain.ask(note + with_reminders(user_input, claude_mind))
     failed = True                        # until Claude has finished answering
+    job = begin_activity()               # shown live in the window
     try:
         for item in answers:
             if reply.interrupted:
                 brain.interrupt()        # the user cut in: stop thinking and acting too
             if item[0] == "text":
                 reply.add(item[1])
+            elif item[0] == "call":
+                job.call(*item[1:])
+            elif item[0] == "result":
+                job.result(*item[1:])
             elif item[0] == "step":
                 exposure.saw(item[1])    # Claude is using a tool (its own or ours)
                 face.tool(item[1])
@@ -454,6 +520,7 @@ def _ask_claude(user_input, note="", full_model=False):
         failed = False
     finally:
         answers.close()                  # if something went wrong, Claude is stopped too
+        end_activity(job, stopped=reply.interrupted, broke=failed)
         signal = reply.close(acted, failed)
         if signal == "paused":
             CUT_OFF["exposure"] = exposure   # the continuation is the same answer
@@ -463,6 +530,10 @@ def _ask_claude(user_input, note="", full_model=False):
     conversation.extend([{"role": "user", "content": user_input},
                          {"role": "assistant", "content": reply.text}])
     gemma.trim(conversation)
+    try:
+        save_recap()                     # kept now, not just at shutdown, so a restart can't lose it
+    except OSError:
+        log.exception("Couldn't save the recap")
     if not full_model:                   # routines and the interview aren't the user talking
         learn_from(user_input, reply.text, signal, exposure)
     return signal
@@ -477,9 +548,13 @@ def learn_from(user_input, reply_text, signal, exposure):
 
 
 def approve_plan(steps, answer):
-    """Claude's list of risky steps for this request. With APPROVALS = all_at_once
-    JARVIS asks once; returns True if the whole plan was approved."""
-    if APPROVALS != "all_at_once":
+    """Claude's list of risky steps for this request. JARVIS asks once (see
+    ASK_PERMISSION); returns True if the whole plan was approved."""
+    if ASK_PERMISSION == "never":     # each step is let through in approve_step
+        answer.put("Noted. The user doesn't want to be asked, so go ahead; a step is "
+                   "only checked with them if outside content could be behind it.")
+        return False
+    if ASK_PERMISSION == "every_step":
         answer.put("Noted. The user prefers to approve each step as it happens, so go "
                    "ahead: each one will be confirmed with them individually.")
         return False
@@ -534,7 +609,11 @@ def approve_step(tool_name, tool_input, plan_ok, exposure):
     if tier == permissions.FREE:
         print(f"   [{detail}]")
         return True
-    if tier == permissions.IMPLIED and permissions.ENABLED and not exposure.untrusted:
+    if tier == permissions.IMPLIED and ASK_PERMISSION in ("risky_only", "never") \
+            and not exposure.untrusted:
+        print(f"   [{detail}]{back_up_before(tool_name, tool_input)}")
+        return True
+    if ASK_PERMISSION == "never" and not exposure.untrusted:
         print(f"   [{detail}]{back_up_before(tool_name, tool_input)}")
         return True
     if plan_ok and not exposure.since_plan:
@@ -597,6 +676,7 @@ def ask_gemma(user_input, note="", learn=True):
     exposure = Exposure.for_request()    # outside/private content read so far
     loops = loop_guard.LoopGuard()       # stops the same call repeating endlessly
     acted = False                        # Gemma did something (used a tool)
+    job, broke = begin_activity(), True
     try:
         for _ in range(MAX_ACTIONS_PER_REQUEST):
             calls, said = [], ""
@@ -619,11 +699,16 @@ def ask_gemma(user_input, note="", learn=True):
                 fn = call.get("function", {})
                 name, args = fn.get("name", ""), fn.get("arguments") or {}
                 face.tool(name)
+                step_id = f"gemma-{len(conversation)}"
+                job.call(step_id, name, args)
                 result = (loops.check(name, args) or guard(name, args, exposure)
                           or run_action(name, args))
+                job.result(step_id, False, result)
                 exposure.saw(name)
                 exposure.remembered |= name == "remember"
                 conversation.append({"role": "tool", "tool_name": name, "content": result})
+        broke = False
+        end_activity(job, stopped=reply.interrupted)
         signal = reply.close(acted)
         if signal == "paused":
             CUT_OFF["exposure"] = exposure   # the continuation is the same answer
@@ -637,6 +722,29 @@ def ask_gemma(user_input, note="", learn=True):
         print(f"\nJARVIS: {error}\n")
         say(str(error))
         return None
+    finally:
+        if broke:
+            end_activity(job, broke=True)
+
+
+# ==========================================
+# THE ACTIVITY BOX (what he's doing right now)
+# ==========================================
+
+_JOB = None                  # the current request's steps (activity.py)
+
+
+def begin_activity():
+    global _JOB
+    _JOB = activity.Activity()
+    return _JOB
+
+
+def end_activity(job, stopped=False, broke=False):
+    global _JOB
+    if _JOB is job:
+        _JOB = None
+        job.end(stopped=stopped, broke=broke)
 
 
 # ==========================================
@@ -661,9 +769,11 @@ typed = queue.Queue()
 events = queue.Queue()
 
 
-def ask_aloud(question, hint=""):
-    """Ask the user something out loud and return their answer (spoken or typed)."""
+def ask_aloud(question, hint="", timeout=8):
+    """Ask the user something out loud and return their answer (spoken, typed,
+    or a button in the app window). timeout = seconds to wait for them to speak."""
     question = profile.personalize(question)
+    voice.STOP_LISTENING.clear()
     print(f"\nJARVIS: {question}{' ' + hint if hint else ''}")
     if CHANNEL == "phone":                        # ask by message, wait for the reply
         face.said(voice.strip_emotions(question))
@@ -675,7 +785,7 @@ def ask_aloud(question, hint=""):
     answer = ""
     if SPEAK_REPLIES or typed.empty():
         face.state("listening")
-        answer = voice.listen(timeout=8, show=False) or ""
+        answer = voice.listen(timeout=timeout, show=False) or ""
     if not answer and not typed.empty():
         answer = typed.get_nowait()
     print(f"You: {answer or '(no answer)'}")
@@ -683,9 +793,28 @@ def ask_aloud(question, hint=""):
 
 
 def confirm(question):
-    """Ask a yes/no question out loud; True only for a clear yes."""
-    words = set(re.findall(r"[a-z]+", ask_aloud(question, "(yes/no)").lower()))
+    """Ask a yes/no question; True only for a clear yes. In the app window it also
+    shows Yes/No buttons (and waits longer, as there's something to click)."""
+    popup = CHANNEL is None and bool(face._listeners)
+    if popup:
+        face.ask(profile.personalize(question))
+    if _JOB:
+        face.request("waiting")
+    try:
+        answer = ask_aloud(question, "(yes/no)", timeout=30 if popup else 8)
+    finally:
+        if popup:
+            face.ask(None)                        # answered: hide the buttons
+        if _JOB:
+            face.request("resumed")
+    words = set(re.findall(r"[a-z]+", answer.lower()))
     return bool(words & YES_WORDS) and not words & {"no", "don't", "dont", "cancel", "stop"}
+
+
+def answer_by_button(yes):
+    """The user clicked Yes or No in the app window."""
+    typed.put("yes" if yes else "no")
+    voice.STOP_LISTENING.set()                    # stop waiting for a spoken answer
 
 
 def notify(message):
@@ -707,6 +836,19 @@ tools.NOTIFY = notify
 
 def _set_global(name):
     return lambda value: globals().__setitem__(name, value)
+
+
+def ui_prefs():
+    """The app window's sound and animation settings."""
+    return {"sounds": SOUND_EFFECTS, "volume": SOUND_VOLUME, "animations": ANIMATIONS}
+
+
+def _set_ui(name):
+    """Change a window setting and tell the open window straight away."""
+    def change(value):
+        globals()[name] = value
+        face.ui(ui_prefs())
+    return change
 
 
 def _set_speed(value):
@@ -738,6 +880,13 @@ def _set_brain(value):
     BRAIN = value
     if value == "claude" and brain.available() and not brain.running():
         threading.Thread(target=brain.start, daemon=True).start()
+
+
+def _set_advisor(value):
+    agent.ADVISOR = value
+    brain.advisor_failed = False  # try it again
+    if brain.running():
+        brain.restart()           # takes effect in a fresh Claude session
 
 
 def _set_effort(value):
@@ -779,6 +928,13 @@ settings.register(
     "full model. OFF = the full model answers everything.",
     "bool", lambda: router.ROUTING, lambda v: setattr(router, "ROUTING", v))
 settings.register(
+    "claude_advisor",
+    "Claude Sonnet does the main work and asks Claude Opus for advice only on planning "
+    "and hard problems, which makes the user's Claude plan last longer than using Opus "
+    "for everything. OFF = the user's usual Claude model, with no advisor. Changing it "
+    "starts a fresh conversation.",
+    "bool", lambda: agent.ADVISOR, _set_advisor)
+settings.register(
     "claude_connection",
     "How JARVIS reaches Claude: api_key (the user's own API key, pay-per-use), "
     "subscription (their Claude subscription through Claude Code), or none (never use "
@@ -798,21 +954,17 @@ settings.register(
     "Turn OFF when they say it's fine to use Claude again.",
     "bool", lambda: cloud.PRIVATE_MODE, lambda v: setattr(cloud, "PRIVATE_MODE", v))
 settings.register(
-    "approvals",
-    "How JARVIS gets the user's OK for commands, file changes, emails and calendar "
-    "events: all_at_once = list everything he's about to do and ask once; one_by_one "
-    "= ask before each step. 'You don't have to ask me every time' -> all_at_once; "
-    "'ask me before each thing' -> one_by_one.",
-    "choice", lambda: APPROVALS, _set_global("APPROVALS"),
-    choices=["all_at_once", "one_by_one"])
-settings.register(
-    "implied_permissions",
-    "ON = when the user asks for something, JARVIS also does the harmless, "
-    "reversible steps it needs (creating folders and files, renaming, moving, "
-    "editing files, which are backed up first) without asking. Deleting, "
-    "overwriting, sending, installing and anything unclear are always asked. "
-    "OFF = ask about every command and file change.",
-    "bool", lambda: permissions.ENABLED, lambda v: setattr(permissions, "ENABLED", v))
+    "ask_permission",
+    "How often JARVIS asks for the user's OK before commands, file changes, emails "
+    "and calendar events, most to least: every_step = before each one, one at a "
+    "time; every_change = every change, but all in one list per request; risky_only "
+    "= harmless, undoable steps (new folders and files, renaming, edits, which are "
+    "backed up) just happen, and deleting, overwriting, sending, installing and "
+    "anything unclear are asked in one list; never = just do it (he still asks if "
+    "something he read from outside, like a web page or email, could be behind a "
+    "step). 'Ask me before everything' -> every_step; 'stop asking me' -> never.",
+    "choice", lambda: ASK_PERMISSION, _set_global("ASK_PERMISSION"),
+    choices=PERMISSION_LEVELS)
 settings.register(
     "claude_code_skills",
     "Also use the skills the user gave Claude Code (~/.claude/skills), so JARVIS "
@@ -886,6 +1038,11 @@ settings.register(
     "voice_replies",
     "Speak replies out loud. OFF = text only on screen (he can still hear the user).",
     "bool", lambda: SPEAK_REPLIES, _set_global("SPEAK_REPLIES"))
+settings.register(
+    "pause_media",
+    "Pause music and videos playing on this PC while JARVIS talks, and carry on when "
+    "he's done. OFF = leave them playing.",
+    "bool", lambda: media.ENABLED, lambda v: setattr(media, "ENABLED", v))
 settings.register(
     "fish_speech_folder",
     "Where Fish Speech is installed (for voice_engine fish), e.g. C:\\FishSpeech.",
@@ -998,6 +1155,22 @@ settings.register(
     "show_moods",
     "Print the mood tags under each reply on screen.",
     "bool", lambda: SHOW_EMOTIONS, _set_global("SHOW_EMOTIONS"))
+settings.register(
+    "sound_effects",
+    "Little sounds in the app window: a chime when JARVIS starts listening, a soft "
+    "blip when he thinks, a ping when he asks permission, clicks on buttons. "
+    "'Turn off the beeps' -> off.",
+    "bool", lambda: SOUND_EFFECTS, _set_ui("SOUND_EFFECTS"))
+settings.register(
+    "sound_volume",
+    "How loud the app window's sound effects are: 0 (silent) to 1 (loudest). "
+    "Doesn't change JARVIS's voice.",
+    "number", lambda: SOUND_VOLUME, _set_ui("SOUND_VOLUME"), low=0, high=1)
+settings.register(
+    "animations",
+    "Small animations in the app window (messages sliding in, glowing status, "
+    "buttons reacting). OFF = everything appears instantly, for a calmer screen.",
+    "bool", lambda: ANIMATIONS, _set_ui("ANIMATIONS"))
 
 tools.FUNCTIONS["change_setting"] = settings.change_setting
 tools.FUNCTIONS["list_settings"] = settings.list_settings
@@ -1033,6 +1206,8 @@ def handle(user_input, uncertain=False, note="", full_model=False):
         command = re.sub(r"^(jarvis|hey jarvis)[ ,]+|[ ,]+jarvis$", "", command)
         if command in POWER_DOWN_PHRASES:
             return power_down()
+        if command in RESTART_PHRASES:
+            return restart()
         if command in AMBIGUOUS_SHUTDOWN:
             # "Shut down" could mean JARVIS or the PC: ask
             answer = ask_aloud("Me, sir, or the computer?").lower()
@@ -1042,6 +1217,7 @@ def handle(user_input, uncertain=False, note="", full_model=False):
                 return power_down()
             print("\nJARVIS: Very good, I'll carry on.\n")
             say("Very good, I'll carry on.")
+            built_in_done(user_input, "Me, sir, or the computer? ... Very good, I'll carry on.")
             return "done"
         if command in ("clear", "clear memory"):
             reset_memory()
@@ -1054,6 +1230,7 @@ def handle(user_input, uncertain=False, note="", full_model=False):
             state = "enabled" if SPEAK_REPLIES else "disabled"
             print(f"\nJARVIS: Voice output {state}.\n")
             say(f"Voice output {state}.")
+            built_in_done(user_input, f"Voice output {state}.")
             return "done"
         if command in ("interview me", "get to know me", "ask me about myself",
                        "interview me again", "let's do the interview"):
@@ -1067,6 +1244,8 @@ def handle(user_input, uncertain=False, note="", full_model=False):
                 result += " From now on I'll only respond to you."
             print(f"\nJARVIS: {result}\n")
             say(result)
+            built_in_done(user_input, "Please read each sentence on the screen aloud. "
+                          "[the voice training ran] " + result)
             return "done"
         if command in ("mics", "change mic", "change microphone"):
             def read_typed(prompt):
@@ -1074,6 +1253,7 @@ def handle(user_input, uncertain=False, note="", full_model=False):
                 return typed.get()          # the keyboard thread owns input()
             voice.setup_mic(read_line=read_typed, force=True)
             say("Microphone updated.")
+            built_in_done(user_input, "Microphone updated.")
             return "done"
 
     outcome = ask_jarvis(user_input, uncertain, full_model, note) or "done"
@@ -1261,7 +1441,41 @@ POWER_DOWN_PHRASES = {
 }
 AMBIGUOUS_SHUTDOWN = {"shut down", "shutdown", "turn off", "switch off", "power off",
                       "shut it down", "turn it off"}
+RESTART_PHRASES = {
+    "restart yourself", "reboot yourself", "restart jarvis", "reboot jarvis",
+    "reload yourself", "start yourself again",
+}
 POWERING_DOWN = False
+RESTARTING = False    # start a fresh JARVIS once this one has closed
+
+
+def restart():
+    """Restart JARVIS by voice: like powering down, then he starts again."""
+    global RESTARTING
+    if BACKGROUND:
+        tasks = " and ".join(sorted(BACKGROUND))
+        if not confirm(f"I'm still {tasks}. Stop that and restart, sir?"):
+            say("Very good, I'll carry on.")
+            return "done"
+    RESTARTING = True
+    message = "Restarting. Back in a moment, sir."
+    print(f"\nJARVIS: {profile.personalize(message)}")
+    say(message)
+    logfile.log.info("Restarting by voice command")
+    return "exit"
+
+
+def start_again():
+    """Start a fresh JARVIS the same way this one was started (window or
+    terminal). It waits for this one to finish closing (see instance.py)."""
+    import subprocess
+    args = [a for a in sys.argv[1:] if a != instance.RESTARTED] + [instance.RESTARTED]
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP | (
+        subprocess.CREATE_NEW_CONSOLE if os.path.basename(sys.executable).lower()
+        == "python.exe" else subprocess.DETACHED_PROCESS)  # a terminal gets a new one
+    subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0]), *args],
+                     cwd=START_FOLDER, creationflags=flags, close_fds=True)
+    log.info("Started a fresh JARVIS")
 
 
 def power_down():
@@ -1314,7 +1528,8 @@ def shutdown():
     log.info("Shutting down%s", f" (interrupting: {', '.join(busy)})" if busy else "")
     orb = sys.modules.get("orb")
     for step in (desktop.end_request,          # hand back the mouse and window
-                 brain.stop,                   # Claude and any command it's running
+                 save_recap,                   # the last exchanges, for next time
+                 brain.stop,                  # Claude and any command it's running
                  voice.shutdown,               # voice and hearing engines
                  gemma.unload,                 # free the graphics card
                  orb.stop if orb else None):   # the face
@@ -1323,6 +1538,11 @@ def shutdown():
                 step()
         except Exception:
             log.exception("Problem while shutting down")
+    if RESTARTING:
+        try:
+            start_again()
+        except Exception:
+            log.exception("Couldn't start JARVIS again")
     logging.shutdown()
 
 
@@ -1350,7 +1570,25 @@ tools.TOOLS.append({"type": "function", "function": {
     "parameters": {"type": "object", "properties": {}, "required": []}}})
 
 
-THAT_WAS_ALL = ("(The user didn't say any more after: \"{said}\". Answer it as best "
+def restart_jarvis():
+    """Tool: the brain decided the user wants JARVIS to restart himself."""
+    global POWERING_DOWN, RESTARTING
+    POWERING_DOWN = RESTARTING = True
+    logfile.log.info("Restarting (asked in conversation)")
+    return ("JARVIS will restart as soon as you finish this reply (about 10 seconds; "
+            "your conversation recap comes with him). Say so briefly.")
+
+
+tools.FUNCTIONS["restart_jarvis"] = restart_jarvis
+tools.TOOLS.append({"type": "function", "function": {
+    "name": "restart_jarvis",
+    "description": "Restart JARVIS himself (this program): close and start again, e.g. "
+                   "to pick up new settings or code, or when the user says 'restart "
+                   "yourself'. NOT for restarting the computer (that's the power tool).",
+    "parameters": {"type": "object", "properties": {}, "required": []}}})
+
+
+THAT_WAS_ALL =("(The user didn't say any more after: \"{said}\". Answer it as best "
                 "you can, or ask what they meant. Don't reply [go on] this time.)")
 
 
@@ -1525,6 +1763,7 @@ def boot():
     if moved:
         print(f"(Moved your {', '.join(moved)} to {profile.DATA_DIR})")
     settings.load()     # settings you changed by voice last time
+    load_recap()        # what you were talking about before he was closed
 
 
 def needs_setup():
@@ -1564,6 +1803,10 @@ def start_engines(ask_about_mic=True):
     log.info("Ready in %.0fs (%s)", time.time() - began,
              ", ".join(f"{name} {seconds:.0f}s" for name, seconds in took.items())
              + ("" if "brain" in took else ", brain still loading"))
+    from jarvis import phonebox
+    phonebox.start()                  # live state and replies on the PhoneBox panel, if paired
+    from jarvis import mqtt_control
+    mqtt_control.start()              # buttons on the PhoneBox panel (MQTT broker on this PC)
     say("JARVIS online. How may I assist you, sir?")
     finished = tools.resume_timers()     # timers carry on across restarts
     if finished:
@@ -1614,8 +1857,15 @@ def listen_loop():
                 else:
                     if not text:
                         # Just his name: acknowledge, then listen for the command
-                        print(profile.personalize("JARVIS: Yes, sir?"))
-                        say("Yes, sir?")
+                        import random
+                        ack = random.choice([
+                            "Yes, sir?", "At your service, sir.", "Sir?",
+                            "How can I help, sir?", "I'm listening, sir.",
+                            "What can I do for you, sir?", "Ready when you are, sir.",
+                            "Go ahead, sir.", "You rang, sir?",
+                        ])
+                        print(profile.personalize(f"JARVIS: {ack}"))
+                        say(ack)
                         face.state("listening")
                         text = voice.listen()
                         if not text:

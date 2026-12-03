@@ -71,3 +71,39 @@ def test_model_switch_is_sent_only_when_it_changes(monkeypatch):
                                      "Open the", "Tell me about"])
 def test_cut_off_messages_go_to_the_full_model(message):
     assert router.classify(message)[0] == "complex"
+
+
+@pytest.mark.parametrize("advisor, model", [(True, "sonnet"), (False, None)])
+def test_advisor_runs_sonnet_with_opus_advice(monkeypatch, advisor, model):
+    from jarvis import cloud
+    monkeypatch.setattr(cloud, "CODE_MODEL", None)
+    monkeypatch.setattr(cloud, "find_claude_code", lambda: "claude")
+    monkeypatch.setattr(cloud, "claude_env", lambda: {})
+    monkeypatch.setattr(agent.google_mcp, "is_set_up", lambda: False)
+    monkeypatch.setattr(agent, "ADVISOR", advisor)
+    launched = []
+
+    def fake_popen(command, **kwargs):
+        launched.append(command)
+        proc = FakeClaude()
+        proc.stdout = proc.stderr = []
+        return proc
+
+    monkeypatch.setattr(agent.subprocess, "Popen", fake_popen)
+    brain = agent.AgentBrain("test")
+    brain.mcp = type("Mcp", (), {"url": "http://127.0.0.1/x"})()
+    brain.start()
+    command = launched[0]
+    assert ("--advisor" in command) == advisor
+    assert (command[command.index("--model") + 1] if "--model" in command else None) == model
+    brain.set_model("haiku")
+    brain.set_model("default")                 # back to the same model it started on
+    assert f'"{model or "default"}"' in brain.proc.sent[-1]
+
+
+def test_a_refused_advisor_is_left_out_next_time(monkeypatch):
+    brain = agent.AgentBrain("test")
+    proc = FakeClaude()
+    proc.stderr = ["Error: the advisor is not available on this model\n"]
+    brain._read_errors(proc)
+    assert brain.advisor_failed

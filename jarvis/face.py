@@ -75,6 +75,16 @@ def said_done():
     _send("said_end", None)
 
 
+def ask(question):
+    """A yes/no question waiting for the user (show Yes/No buttons); None = answered."""
+    _send("ask", question)
+
+
+def ui(prefs):
+    """The window's sound and animation settings changed: {"sounds", "volume", "animations"}."""
+    _send("ui", prefs)
+
+
 def note(text):
     """A small status line, e.g. "(quick model)" or "Interrupted"."""
     _send("note", text)
@@ -96,3 +106,19 @@ def tool(name):
     """He's using a tool (an action on the PC, a search, a memory...)."""
     if _listeners:
         _send("tool", name.split("__")[-1])
+
+
+# ---- What he's doing for the current request (activity.py), shown live ----
+
+def request(phase, summary=""):
+    """phase: "start", "waiting" (for the user's OK), "resumed" or "end"."""
+    _send("request", {"phase": phase, "summary": summary})
+
+
+def step(step_id, label):
+    _send("step", {"id": step_id, "label": label})
+
+
+def step_done(step_id, outcome, detail=""):
+    """outcome: "ok", "failed" or "skipped"."""
+    _send("step_done", {"id": step_id, "outcome": outcome, "detail": detail})

@@ -22,6 +22,14 @@ import time
 
 from . import desktop
 
+def _say(text):
+    """Print progress without crashing on characters the Windows console can't show."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(str(text).encode("ascii", "replace").decode("ascii"))
+
+
 MAX_STEPS = 25          # give up after this many actions
 PICTURE_WIDTH = 1366    # screenshots are shrunk to this width for the operator
 
@@ -217,10 +225,10 @@ def operate_app(task, window=None):
 
         kind = str(step.get("action", "")).lower()
         if kind == "done":
-            print(f"   [operator] done: {step.get('summary', '')}")
+            _say(f"   [operator] done: {step.get('summary', '')}")
             return f"Done in {title} ({number - 1} actions): {step.get('summary', 'task complete')}"
         if kind == "stuck":
-            print(f"   [operator] stuck: {step.get('reason', '')}")
+            _say(f"   [operator] stuck: {step.get('reason', '')}")
             return f"Error: couldn't finish in {title}: {step.get('reason', 'unknown reason')}"
 
         label = ""
@@ -236,7 +244,7 @@ def operate_app(task, window=None):
             return f"Stopped: the user said no to a risky step in {title}. Nothing more was done."
 
         result = _perform(step, win, controls, rect, scale)
-        print(f"   [operator] step {number}: {json.dumps(step)[:120]} -> {result}")
+        _say(f"   [operator] step {number}: {json.dumps(step)[:120]} -> {result}")
         history.append(f"{number}. {json.dumps(step)} -> {result}")
         time.sleep(0.6)   # let the app redraw before the next look
 

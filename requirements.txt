@@ -33,4 +33,9 @@ pywebview==6.2.1
 psutil==7.2.2
 pillow==13.0.0
 pywin32==312
+# Pausing other music/videos while JARVIS talks (jarvis/media.py)
+winrt-runtime==3.2.1
+winrt-Windows.Foundation==3.2.1
+winrt-Windows.Foundation.Collections==3.2.1
+winrt-Windows.Media.Control==3.2.1
 uiautomation==2.0.29
