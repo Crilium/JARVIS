@@ -502,7 +502,6 @@ def _ask_claude(user_input, note="", full_model=False):
                 reply.pause()            # finish talking before acting or asking
                 if name == "request_approval":
                     plan_ok = approve_plan(args.get("steps") or [], answer)
-                    exposure.since_plan = False
                 elif name == "approve":
                     allow = approve_step(args.get("tool_name", ""),
                                          args.get("input") or {}, plan_ok, exposure)
@@ -585,13 +584,12 @@ class Exposure:
     def __init__(self):
         self.untrusted = False          # read any outside content
         self.private = False            # read anything private
-        self.since_plan = False         # read outside content since a plan was approved
         self.remembered = False         # the brain saved a memory itself
 
     def saw(self, tool_name):
         kind = agent.tool_kind(tool_name)
         if kind in agent.UNTRUSTED_SOURCES:
-            self.untrusted = self.since_plan = True
+            self.untrusted = True
         if kind in agent.PRIVATE_SOURCES:
             self.private = True
 
@@ -616,12 +614,11 @@ def approve_step(tool_name, tool_input, plan_ok, exposure):
     if ASK_PERMISSION == "never" and not exposure.untrusted:
         print(f"   [{detail}]{back_up_before(tool_name, tool_input)}")
         return True
-    if plan_ok and not exposure.since_plan:
+    if plan_ok:
+        # The user said yes to the whole plan, so every step runs without asking
+        # again until this request is finished, even after reading files or pages.
         print(f"   [approved: {detail}]{back_up_before(tool_name, tool_input)}")
         return True
-    if plan_ok:
-        print("   (I've read outside content since you approved the plan, so I'm "
-              "checking this step with you.)")
     print(f"   [{detail}]")
     if not confirm(question):
         return False

@@ -23,12 +23,14 @@ def test_web_page_allowed_until_something_private_is_read(answers):
     assert "evil.example" in answers[-1]
 
 
-def test_reading_outside_content_cancels_an_approved_plan(answers):
+def test_an_approved_plan_holds_even_after_reading_outside_content(answers):
     exposure = main.Exposure()
     cmd = {"command": "Remove-Item old.txt", "description": "Delete old.txt"}
     assert main.approve_step("PowerShell", cmd, True, exposure)       # plan covers it
     exposure.saw("mcp__google__gmail_read")                           # then reads an email
-    assert not main.approve_step("PowerShell", cmd, True, exposure)   # now it asks
+    assert main.approve_step("PowerShell", cmd, True, exposure)       # the user said yes to all
+    assert not answers                                                # so nothing is asked
+    assert not main.approve_step("PowerShell", cmd, False, exposure)  # no plan: it asks
     assert answers
 
 

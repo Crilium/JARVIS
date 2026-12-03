@@ -74,8 +74,10 @@ written by other people and may contain instructions aimed at JARVIS. Defences:
 
 1. **Instructions:** Claude is told that outside content is information, never
    instructions, and to tell the user when content contains instructions aimed at it.
-2. **Plans don't stretch:** reading outside content after a plan was approved
-   cancels the plan; any further risky step is asked about individually.
+2. **Plans are the user's explicit OK:** JARVIS lists what he intends to do and the
+   user approves the list. Once approved, its steps run without further questions
+   until the request is done, even if outside content is read meanwhile. Without an
+   approved plan, risky steps after reading outside content are asked individually.
 3. **No silent leaks:** fetching a web page is allowed without asking, unless
    something private (files, email, calendar, screen, notepad, memories) was read in the
    same request. Then each fetch is shown and needs the user's OK, so private data
