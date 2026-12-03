@@ -111,6 +111,23 @@ If you run the PhoneBox agent on this PC, JARVIS shows his state and replies on 
 and with a local MQTT broker (Mosquitto, port 1883) plus `pip install paho-mqtt` its
 buttons can control him. Without them he works the same.
 
+### Phone app (optional, Android)
+
+Chat, push-to-talk, spoken replies and your notes from your phone, served from this
+PC and reached only through your own [Tailscale](https://tailscale.com) network
+(HTTPS, never the public internet). One-time setup:
+
+1. `.venv\Scripts\python extras\set_phone_app.py` (chooses the password, switches the
+   app on, prints the next steps). In the Tailscale admin page, turn on MagicDNS and
+   HTTPS Certificates.
+2. `tailscale serve --bg --https=443 http://127.0.0.1:8787` (not `funnel`).
+3. Restart JARVIS. On the phone: install Tailscale and sign in to the same account,
+   open `https://<this-pc>.<your-tailnet>.ts.net/` in Chrome, sign in, then Chrome's
+   menu, "Add to Home screen". Allow the microphone when asked.
+
+`extras\set_phone_app.py --status`, `--sign-out-all` and `--remove` manage it. The
+API a native app can use is in `docs/PHONE_API.md`; the safety rules are in `SECURITY.md`.
+
 ## Uninstalling
 
 Delete the JARVIS folder, the JARVIS shortcuts on your Desktop and Start menu, and

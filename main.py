@@ -18,7 +18,7 @@ import threading
 import time
 
 from jarvis import (activity, agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance,
-                    learner, loop_guard, media, memory, online_voice, permissions, profile, router, routines, settings,
+                    learner, loop_guard, media, memory, mobile, online_voice, permissions, profile, router, routines, settings,
                     skills, telegram, tools, voice, widgets)
 from jarvis import log as logfile
 from jarvis.log import log
@@ -172,7 +172,7 @@ MAYBE_NOT_FOR_YOU = (
 
 LAST_REPLY = ""     # the text of JARVIS's last full reply (sent back to the phone)
 CUT_OFF = None      # where JARVIS was when the user paused him (see carry_on)
-CHANNEL = None      # "phone" while answering a message from the phone (telegram.py)
+CHANNEL = None      # "phone" (Telegram) or "mobile" (the phone app) while answering a message from the phone
 
 
 def speaking():
@@ -759,6 +759,8 @@ def say(text):
     face.said_done()
     if CHANNEL == "phone":
         telegram.send(text)                       # you're on the phone, not here
+    elif CHANNEL == "mobile":
+        mobile.reply(text)                        # shown (and spoken) in the phone app
     elif SPEAK_REPLIES:
         voice.speak(text)
 
@@ -780,6 +782,12 @@ def ask_aloud(question, hint="", timeout=8):
         face.said_done()
         answer = telegram.ask(question + (f" {hint}" if hint else ""))
         print(f"You (phone): {answer or '(no answer)'}")
+        return answer
+    if CHANNEL == "mobile":                       # ask in the phone app, wait for its answer
+        face.said(voice.strip_emotions(question))
+        face.said_done()
+        answer = mobile.ask(question, hint)
+        print(f"You (phone app): {answer or '(no answer)'}")
         return answer
     say(question)
     answer = ""
@@ -1002,6 +1010,21 @@ settings.register(
     "once with extras\\set_telegram.py). Replies and yes/no questions go back by "
     "message. OFF = phone messages are ignored.",
     "bool", lambda: telegram.ENABLED, _set_phone_messages)
+def _set_phone_app(value):
+    mobile.ENABLED = bool(value) and mobile.is_set_up()     # needs a password first
+    if mobile.ENABLED:
+        mobile.start(sys.modules[__name__])
+    else:
+        mobile.stop()
+
+
+settings.register(
+    "phone_app",
+    "Let the user open JARVIS from their Android phone (a private web app reached "
+    "through Tailscale, set up once with extras\\set_phone_app.py): chat, push-to-talk, "
+    "spoken replies and notes. OFF = the phone app is closed. It can't be switched ON "
+    "until a password has been set.",
+    "bool", lambda: mobile.ENABLED, _set_phone_app)
 settings.register(
     "phone_alerts",
     "Also send JARVIS's routines (morning briefing, email checks) and alerts (timers, "
@@ -1385,6 +1408,8 @@ def run_event(event):
         return outcome or "done"
     if kind == "phone":
         return phone_request(event[1])
+    if kind == "mobile":
+        return mobile_request(event[1])
     if kind == "curious":
         asking = question_for("a quiet moment after a conversation")
         if not asking:
@@ -1421,6 +1446,35 @@ def phone_request(text):
         telegram.send("Sorry, sir, something went wrong with that one.")
     finally:
         CHANNEL = None
+    return "quiet"                       # nobody here to listen for a follow-up
+
+
+MOBILE_NOTE = ("(Sent by the user from the JARVIS app on their phone: they're away from the "
+               "PC. Your reply is shown on the phone and read aloud there, so keep it "
+               "natural to hear, a little longer than a spoken one at most, no markdown.)\n")
+
+
+def mobile_request(text):
+    """A request from the phone app (jarvis/mobile.py): answered like a typed one,
+    with the reply and any yes/no questions going back to the phone."""
+    global CHANNEL
+    if not mobile.ready():
+        log.info("Phone app request not answered (the phone app is off)")
+        return "quiet"
+    print(f"You (phone app): {text}")
+    logfile.heard(text, "phone app")
+    face.heard(text)
+    CHANNEL = "mobile"
+    mobile.state("thinking")
+    try:
+        ask_jarvis(text, note=MOBILE_NOTE)
+        mobile.reply(LAST_REPLY or "Nothing to report, sir.")
+    except Exception:
+        log.exception("Problem answering a phone app request")
+        mobile.reply("Sorry, sir, something went wrong with that one.")
+    finally:
+        CHANNEL = None
+        mobile.state("idle")
     return "quiet"                       # nobody here to listen for a follow-up
 
 
@@ -1578,8 +1632,8 @@ atexit.register(shutdown)
 def power_down_jarvis():
     """Tool: the brain decided the user wants JARVIS himself to close."""
     global POWERING_DOWN
-    if CHANNEL == "phone":
-        return ("Not done: JARVIS can't be switched off by phone message, because "
+    if CHANNEL in ("phone", "mobile"):
+        return ("Not done: JARVIS can't be switched off from the phone, because "
                 "nobody could start him again from there. Tell the user so.")
     POWERING_DOWN = True
     logfile.log.info("Powering down (asked in conversation)")
@@ -1841,6 +1895,7 @@ def start_engines(ask_about_mic=True):
         say(f"While I was away, {names} finished, sir.")
     routines.start(events)   # morning briefing, email checks, meeting reminders...
     telegram.start(events)   # messages from the phone, once set up (telegram.py)
+    mobile.start(sys.modules[__name__])   # the phone app, if switched on (mobile.py)
     threading.Thread(target=_watch_for_quiet, name="fresh-session", daemon=True).start()
 
 

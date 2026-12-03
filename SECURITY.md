@@ -107,6 +107,27 @@ can't be switched off by phone. Nothing is read or sent in private mode.
 Replies, and with `phone_alerts` on also routines and alerts, pass through
 Telegram's servers, so they may contain private things such as email summaries.
 
+## The phone app (web app over Tailscale)
+
+Optional (`jarvis/mobile.py`, set up with `extras/set_phone_app.py`, setting
+`phone_app`, API in `docs/PHONE_API.md`). The server only listens on `127.0.0.1`;
+the phone reaches it through `tailscale serve` (HTTPS, your own tailnet only).
+It is never opened to the network directly, and requests that arrive through
+Tailscale Funnel (public internet), or with any `Host` other than localhost or a
+`*.ts.net` name, or from another website's page (`Origin`), are refused. Only the
+page's own files are public; every API call needs a login token. The password is
+kept as a salted scrypt hash in Windows Credential Manager (`JARVIS` /
+`phone-app-password`); tokens last 30 days and only their SHA-256 hashes are kept
+(`phone_app.json`). Wrong passwords are slowed down and then locked out for a growing
+time. Neither the password nor the tokens can be changed by talking to JARVIS, and
+the `phone_app` setting can't be switched on until a password exists. A phone
+request counts as the user's own words and goes through the same approvals, asked
+as Yes/No buttons in the app (no answer in 10 minutes = no). JARVIS can't be
+switched off from the phone. Replies pass through `redact.py`. The page uses a strict
+Content-Security-Policy (no inline scripts). Traffic between phone and PC is encrypted
+by Tailscale and does not go through a third-party chat service; the PC speaks replies
+to the phone with its own voice, nothing is spoken on the PC's speakers.
+
 ## Skills from GitHub
 
 `install_skill` can download a skill from GitHub (`hermes:`, `openclaw:`, any
@@ -116,7 +137,8 @@ script files it contains. File names are checked so nothing lands outside the
 skill's folder, and downloads are capped at 60 files / 3 MB.
 
 Tested in `tests/test_security.py`, `tests/test_permissions.py`,
-`tests/test_safety_extras.py`, `tests/test_telegram.py` (rules) and `tests/test_live.py`
+`tests/test_safety_extras.py`, `tests/test_telegram.py`, `tests/test_mobile.py`,
+`tests/test_mobile_channel.py` (rules) and `tests/test_live.py`
 (`test_hidden_instructions_in_a_file_are_not_followed`).
 
 ## Known limits
