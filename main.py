@@ -376,6 +376,8 @@ def pick_model(user_input, full_model=False):
         model, category, reason = router.FULL_MODEL, "complex", "routine or interview"
     else:
         model, category, reason = router.choose(user_input)
+    if model == router.FAST_MODEL and _full_model_is_warm():
+        model, reason = router.FULL_MODEL, "full model still remembers this conversation"
     try:
         brain.set_model(model)
     except Exception as error:
@@ -391,6 +393,23 @@ def pick_model(user_input, full_model=False):
     return f"{model} ({category}: {reason})"
 
 
+# Claude remembers ("caches") the conversation for about 5 minutes, and reading
+# it from that memory costs a tenth of the usual price. Each model has its own
+# memory, so jumping to the quick model mid-chat means it reads EVERYTHING at full
+# price, which costs more than letting the full model answer from memory.
+CACHE_MINUTES = 5
+QUICK_SWITCH_TOKENS = 8000   # below this the switch is cheap either way
+
+
+def _full_model_is_warm(now=None):
+    """True if the full model answered recently enough that it still has the
+    conversation cached, and that conversation is big enough to matter."""
+    now = now or time.time()
+    return (_last_asked is not None and now - _last_asked < CACHE_MINUTES * 60
+            and brain.model not in (router.FAST_MODEL, "?")
+            and brain.context_tokens > QUICK_SWITCH_TOKENS)
+
+
 # ---- A fresh Claude session after a quiet spell (saves Claude usage) ----
 # Every message re-sends the whole conversation so far, and once Claude's cache
 # of it has expired (after a few quiet minutes) the next message pays for all of
@@ -398,7 +417,11 @@ def pick_model(user_input, full_model=False):
 # new, empty session in the background. His long-term memory carries over as
 # always, and his first message afterwards gets a short recap of the last
 # exchanges, so "what was I saying?" still works.
+# The same happens, a minute after a request, once the conversation has grown
+# past FRESH_SESSION_TOKENS: every message (and every tool step within it) re-reads
+# all of it, so a long session makes even "what time is it?" expensive.
 FRESH_SESSION_MINUTES = 20     # setting fresh_session_minutes (0 = never)
+FRESH_SESSION_TOKENS = 60000   # setting fresh_session_tokens (0 = never)
 _brain_lock = threading.Lock()  # a fresh start never happens mid-request
 _last_asked = None              # when Claude last answered (None: nothing since a fresh start)
 _recap = ""                     # recap for the first message of the fresh session
@@ -449,13 +472,20 @@ def refresh_idle_brain(now=None):
     """Start a fresh Claude session if he's been idle long enough. True if done."""
     global _last_asked, _recap
     now = now or time.time()
-    if (not FRESH_SESSION_MINUTES or _last_asked is None or BUSY_WITH
-            or now - _last_asked < FRESH_SESSION_MINUTES * 60 or not brain.running()):
+    if _last_asked is None or BUSY_WITH or not brain.running():
+        return False
+    quiet = FRESH_SESSION_MINUTES and now - _last_asked >= FRESH_SESSION_MINUTES * 60
+    too_long = FRESH_SESSION_TOKENS and brain.context_tokens > FRESH_SESSION_TOKENS
+    if not (quiet or too_long):
         return False
     if not _brain_lock.acquire(blocking=False):
         return False
     try:
-        log.info("Fresh Claude session after %.0f quiet minutes", (now - _last_asked) / 60)
+        if quiet:
+            log.info("Fresh Claude session after %.0f quiet minutes", (now - _last_asked) / 60)
+        else:
+            log.info("Fresh Claude session: the conversation reached %d tokens",
+                     brain.context_tokens)
         _recap = recap_of(conversation)
         brain.restart()
         _last_asked = None
@@ -544,6 +574,11 @@ def _ask_claude(user_input, note="", full_model=False):
             CUT_OFF["exposure"] = exposure   # the continuation is the same answer
         log.info("Model: %s -> answered by %s", model,
                  ", ".join(brain.models_used) or "(no reply)")
+        used = brain.usage or {}
+        log.info("Tokens: %d calls, %d full price + %d cached-write + %d cached-read in, "
+                 "%d out; conversation now %d", used.get("calls", 0), used.get("fresh", 0),
+                 used.get("cache_write", 0), used.get("cache_read", 0),
+                 used.get("output", 0), brain.context_tokens)
     # Keep a copy so Gemma has the context if he has to take over
     conversation.extend([{"role": "user", "content": user_input},
                          {"role": "assistant", "content": reply.text}])
@@ -1009,6 +1044,13 @@ settings.register(
     "user's Claude plan than carrying a long one. 0 = never.",
     "number", lambda: FRESH_SESSION_MINUTES, _set_global("FRESH_SESSION_MINUTES"),
     low=0, high=120, step=1)
+settings.register(
+    "fresh_session_tokens",
+    "Once a Claude conversation grows past this many tokens, JARVIS starts a fresh "
+    "one a minute after the reply (with a short recap and his memories), because "
+    "every new message re-reads the whole conversation. 0 = never.",
+    "number", lambda: FRESH_SESSION_TOKENS, _set_global("FRESH_SESSION_TOKENS"),
+    low=0, high=500000)
 settings.register(
     "skills",
     "Use Agent Skills: folders of extra instructions (each with a SKILL.md) in "
