@@ -115,27 +115,23 @@ buttons can control him. Without them he works the same.
 
 Chat, push-to-talk, spoken replies and your notes from your phone, served from this
 PC and reached only through your own [Tailscale](https://tailscale.com) network
-(HTTPS, never the public internet). One-time setup:
+(HTTPS, never the public internet).
 
-1. `.venv\Scripts\python extras\set_phone_app.py` (chooses the password, switches the
-   app on, prints the next steps). In the Tailscale admin page, turn on MagicDNS and
-   HTTPS Certificates.
-2. `tailscale serve --bg --https=443 http://127.0.0.1:8787` (not `funnel`).
-3. Restart JARVIS. On the phone: install Tailscale and sign in to the same account,
-   open `https://<this-pc>.<your-tailnet>.ts.net/` in Chrome, sign in, then Chrome's
-   menu, "Add to Home screen". Allow the microphone when asked.
+Run one command and follow it:
 
-`extras\set_phone_app.py --status`, `--sign-out-all` and `--remove` manage it. The
-API a native app can use is in `docs/PHONE_API.md`; the safety rules are in `SECURITY.md`.
+```
+.venv\Scripts\python extras\set_phone_app.py
+```
 
-## Updating
+It chooses the password, finds (or installs) Tailscale, publishes the app inside your
+tailnet, tests the route and shows the address and a QR code to scan with your phone.
+You still do three things yourself: sign in to Tailscale (PC and phone, same account),
+click "Enable HTTPS" at https://login.tailscale.com/admin/dns once, and on the phone
+use Chrome's menu, "Add to Home screen". Restart JARVIS afterwards.
 
-JARVIS checks GitHub for a newer release when he starts and tells you if there is
-one. Say **"JARVIS, update yourself"** or use **Settings → General → Updates**; he
-asks first, installs the new version, keeps a copy of what it replaced in
-`~/.jarvis/update_backup`, and restarts. Your settings and memories are never
-touched. Switch the check off with the `check_for_updates` setting. (A copy made with `git clone`
-isn't overwritten: use `git pull` there.)
+Something not working? `extras\set_phone_app.py --check` tests every step and says what
+to fix. Also: `--status`, `--sign-out-all` (lost phone) and `--remove`. The API a native
+app can use is in `docs/PHONE_API.md`; the safety rules are in `SECURITY.md`.
 
 ## Uninstalling
 

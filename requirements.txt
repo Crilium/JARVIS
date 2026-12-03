@@ -26,6 +26,9 @@ keyring==25.7.0
 google-api-python-client==2.202.0
 google-auth-oauthlib==1.5.0
 
+# Phone app setup: the QR code of the address (extras/set_phone_app.py; optional)
+qrcode==8.2
+
 # The app window (app.py)
 pywebview==6.2.1
 
