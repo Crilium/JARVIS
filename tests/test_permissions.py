@@ -155,3 +155,9 @@ def test_plans_follow_the_level(answers, monkeypatch):
         monkeypatch.setattr(main, "ASK_PERMISSION", level)
         assert main.approve_plan(["Delete x.txt"], queue.Queue()) is approved
         assert len(answers) == asked             # the plan is only asked about in the middle levels
+
+
+def test_the_brain_is_told_about_the_level_each_request(monkeypatch):
+    assert set(main.PERMISSION_NOTES) == set(main.PERMISSION_LEVELS) - {"risky_only"}
+    assert "EVERY change" in main.PERMISSION_NOTES["every_change"]
+    assert "Don't call request_approval" in main.PERMISSION_NOTES["never"]

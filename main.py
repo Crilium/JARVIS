@@ -61,16 +61,35 @@ SOUND_EFFECTS = True
 SOUND_VOLUME = 0.4
 ANIMATIONS = True
 
-# How often the Claude brain asks for your OK before commands, file changes,
-# emails and calendar events (setting ask_permission), most to least:
-#   every_step   ask before each change, one at a time
-#   every_change ask about every change, all in one list per request
+# How often the Claude brain asks for your OK before it changes things or acts for
+# you (setting ask_permission), most to least. Looking things up is never asked.
+#   every_step   asks before each change, one question at a time
+#   every_change lists every change it plans for the request and asks once
 #   risky_only   harmless, undoable changes just happen (edits are backed up);
-#                risky ones are asked, in one list per request
-#   never        just do it. Still asks if he's read something from outside (a web
-#                page, email, file) in that request, as it could be steering him.
+#                risky ones are listed and asked once per request
+#   never        no questions. Exception: with no approved list, it still asks about
+#                each change once it has read something from outside (a web page,
+#                email, file, the screen) in that request, as that could be steering
+#                it. See SECURITY.md.
 PERMISSION_LEVELS = ["every_step", "every_change", "risky_only", "never"]
 ASK_PERMISSION = "risky_only"
+
+# What the brain is told about the level at the start of each request (the system
+# prompt can't change while Claude is running). risky_only needs no note: it is
+# what the system prompt already describes.
+PERMISSION_NOTES = {
+    "every_step": "[Approval setting: the user approves every change one at a time. "
+                  "Don't call request_approval; just carry on, and each step is "
+                  "asked as it happens.]\n",
+    "every_change": "[Approval setting: the user wants to approve EVERY change, not "
+                    "just risky ones. Before your first step that changes anything "
+                    "(creating, editing, renaming, moving, deleting, sending, "
+                    "installing...), call request_approval ONCE listing all of them, "
+                    "then carry them out. Reading and looking things up need no "
+                    "approval.]\n",
+    "never": "[Approval setting: the user doesn't want to be asked. Don't call "
+             "request_approval; just do what was asked.]\n",
+}
 
 # Safety limit on how many rounds of PC actions Gemma may take for one request
 MAX_ACTIONS_PER_REQUEST = 12
@@ -332,7 +351,7 @@ def ask_jarvis(user_input, uncertain=False, full_model=False, note=""):
     global BUSY_WITH
     tools.LAST_USER_TEXT = user_input
     face.state("thinking")
-    note = handled_without_brain() + note
+    note = handled_without_brain() + PERMISSION_NOTES.get(ASK_PERMISSION, "") + note
     note += MAYBE_NOT_FOR_YOU if uncertain else ""
     desktop.start_request()
     BUSY_WITH = "working on a request"
@@ -502,7 +521,6 @@ def _ask_claude(user_input, note="", full_model=False):
                 reply.pause()            # finish talking before acting or asking
                 if name == "request_approval":
                     plan_ok = approve_plan(args.get("steps") or [], answer)
-                    exposure.since_plan = False
                 elif name == "approve":
                     allow = approve_step(args.get("tool_name", ""),
                                          args.get("input") or {}, plan_ok, exposure)
@@ -585,13 +603,12 @@ class Exposure:
     def __init__(self):
         self.untrusted = False          # read any outside content
         self.private = False            # read anything private
-        self.since_plan = False         # read outside content since a plan was approved
         self.remembered = False         # the brain saved a memory itself
 
     def saw(self, tool_name):
         kind = agent.tool_kind(tool_name)
         if kind in agent.UNTRUSTED_SOURCES:
-            self.untrusted = self.since_plan = True
+            self.untrusted = True
         if kind in agent.PRIVATE_SOURCES:
             self.private = True
 
@@ -616,12 +633,11 @@ def approve_step(tool_name, tool_input, plan_ok, exposure):
     if ASK_PERMISSION == "never" and not exposure.untrusted:
         print(f"   [{detail}]{back_up_before(tool_name, tool_input)}")
         return True
-    if plan_ok and not exposure.since_plan:
+    if plan_ok:
+        # The user said yes to the whole plan, so every step runs without asking
+        # again until this request is finished, even after reading files or pages.
         print(f"   [approved: {detail}]{back_up_before(tool_name, tool_input)}")
         return True
-    if plan_ok:
-        print("   (I've read outside content since you approved the plan, so I'm "
-              "checking this step with you.)")
     print(f"   [{detail}]")
     if not confirm(question):
         return False
@@ -963,14 +979,21 @@ settings.register(
     "bool", lambda: cloud.PRIVATE_MODE, lambda v: setattr(cloud, "PRIVATE_MODE", v))
 settings.register(
     "ask_permission",
-    "How often JARVIS asks for the user's OK before commands, file changes, emails "
-    "and calendar events, most to least: every_step = before each one, one at a "
-    "time; every_change = every change, but all in one list per request; risky_only "
-    "= harmless, undoable steps (new folders and files, renaming, edits, which are "
-    "backed up) just happen, and deleting, overwriting, sending, installing and "
-    "anything unclear are asked in one list; never = just do it (he still asks if "
-    "something he read from outside, like a web page or email, could be behind a "
-    "step). 'Ask me before everything' -> every_step; 'stop asking me' -> never.",
+    "How much JARVIS checks with the user before he changes things or acts for them "
+    "(running commands, creating, editing or deleting files, sending email, adding "
+    "calendar events, installing). Looking things up is never asked. From most to "
+    "least asking: every_step = asks before each change, one at a time; "
+    "every_change = lists everything he is about to change and asks once, and a yes "
+    "covers the whole list; risky_only (default) = harmless, undoable things (new "
+    "folders and files, renaming, edits, which are backed up first) just happen, "
+    "while deleting, overwriting, sending, installing, anything outside the user's "
+    "own folders and anything unclear are listed and asked once; never = no "
+    "questions. Once the user says yes to a list, he does all of it without asking "
+    "again. One exception at every level: if he has read something written by "
+    "other people during the request (a web page, email, calendar entry, file or "
+    "the screen) and the user hasn't approved a list, he asks about each change, "
+    "since that content could be steering him. 'Ask me before everything' -> "
+    "every_step; 'show me the plan first' -> every_change; 'stop asking me' -> never.",
     "choice", lambda: ASK_PERMISSION, _set_global("ASK_PERMISSION"),
     choices=PERMISSION_LEVELS)
 settings.register(
