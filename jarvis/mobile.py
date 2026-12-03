@@ -43,7 +43,8 @@ from . import profile, redact
 from .log import log
 
 ENABLED = False             # setting phone_app (also needs a password to be set)
-PORT = 8787                 # on 127.0.0.1; Tailscale Serve forwards to it
+PORT = 8787                 # the usual port, on 127.0.0.1; Tailscale Serve forwards to it
+CONFIG_FILE = "phone_app_config.json"   # holds the port if 8787 was taken (set by the setup)
 API_VERSION = 1
 UI_DIR = os.path.join(profile.CODE_DIR, "mobile", "ui")
 
@@ -91,6 +92,25 @@ def _secret(name):
 def _save_secret(name, value):
     import keyring
     keyring.set_password(KEYRING_SERVICE, name, value)
+
+
+def port():
+    """The port the server uses: the one the setup chose, else the usual 8787."""
+    try:
+        with open(profile.data_file(CONFIG_FILE), encoding="utf-8") as f:
+            chosen = int(json.load(f).get("port", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        chosen = 0
+    return chosen if 1024 <= chosen <= 65535 else PORT
+
+
+def set_port(number):
+    """Remember a different port (the setup does this if 8787 is already in use)."""
+    number = int(number)
+    if not 1024 <= number <= 65535:
+        raise ValueError("The port must be between 1024 and 65535.")
+    with open(profile.data_file(CONFIG_FILE), "w", encoding="utf-8") as f:
+        json.dump({"port": number}, f)
 
 
 def _hash_password(password, salt=None):
@@ -635,13 +655,13 @@ def start(core):
             log.info("Phone app: no password set yet (run extras\\set_phone_app.py)")
             return
         try:
-            _server = PhoneHTTPServer(("127.0.0.1", PORT), Handler)   # this PC only
+            _server = PhoneHTTPServer(("127.0.0.1", port()), Handler)   # this PC only
         except OSError as error:
-            log.warning("Phone app: couldn't open port %s: %s", PORT, error)
+            log.warning("Phone app: couldn't open port %s: %s (run extras\\set_phone_app.py to pick another)", port(), error)
             return
         threading.Thread(target=_server.serve_forever, name="phone-app",
                          daemon=True).start()
-    log.info("Phone app: listening on 127.0.0.1:%s (reach it through Tailscale Serve)", PORT)
+    log.info("Phone app: listening on 127.0.0.1:%s (reach it through Tailscale Serve)", port())
 
 
 def stop():

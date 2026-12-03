@@ -1,7 +1,7 @@
 # JARVIS phone API (version 1)
 
 The phone app's web page and a future native Kotlin app both use this same API,
-served by `jarvis/mobile.py` on the PC. Everything is JSON unless noted.
+served by `jarvis/mobile.py` on the PC (default port 8787). Everything is JSON unless noted.
 
 **Reaching it:** the server listens on `127.0.0.1:8787` only. Tailscale Serve
 publishes it inside your tailnet as `https://<pc>.<tailnet>.ts.net/`. A native app
