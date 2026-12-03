@@ -30,3 +30,6 @@ speaker/
 
 # Claude Code local preview setup (personal paths)
 .claude/launch.json
+
+# Release build output
+packaging/dist/
