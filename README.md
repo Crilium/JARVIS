@@ -111,6 +111,32 @@ If you run the PhoneBox agent on this PC, JARVIS shows his state and replies on 
 and with a local MQTT broker (Mosquitto, port 1883) plus `pip install paho-mqtt` its
 buttons can control him. Without them he works the same.
 
+### Phone app (optional, Android)
+
+Chat, push-to-talk, spoken replies and your notes from your phone, served from this
+PC and reached only through your own [Tailscale](https://tailscale.com) network
+(HTTPS, never the public internet). One-time setup:
+
+1. `.venv\Scripts\python extras\set_phone_app.py` (chooses the password, switches the
+   app on, prints the next steps). In the Tailscale admin page, turn on MagicDNS and
+   HTTPS Certificates.
+2. `tailscale serve --bg --https=443 http://127.0.0.1:8787` (not `funnel`).
+3. Restart JARVIS. On the phone: install Tailscale and sign in to the same account,
+   open `https://<this-pc>.<your-tailnet>.ts.net/` in Chrome, sign in, then Chrome's
+   menu, "Add to Home screen". Allow the microphone when asked.
+
+`extras\set_phone_app.py --status`, `--sign-out-all` and `--remove` manage it. The
+API a native app can use is in `docs/PHONE_API.md`; the safety rules are in `SECURITY.md`.
+
+## Updating
+
+JARVIS checks GitHub for a newer release when he starts and tells you if there is
+one. Say **"JARVIS, update yourself"** or use **Settings → General → Updates**; he
+asks first, installs the new version, keeps a copy of what it replaced in
+`~/.jarvis/update_backup`, and restarts. Your settings and memories are never
+touched. Switch the check off with the `check_for_updates` setting. (A copy made with `git clone`
+isn't overwritten: use `git pull` there.)
+
 ## Uninstalling
 
 Delete the JARVIS folder, the JARVIS shortcuts on your Desktop and Start menu, and
@@ -126,6 +152,10 @@ Delete the JARVIS folder, the JARVIS shortcuts on your Desktop and Start menu, a
 - Lint: `.venv\Scripts\python -m pyflakes main.py app jarvis tests`
 - Learn from your Claude Code sessions with Gemma (lessons wait for your review):
   `.venv\Scripts\python extras\session_learner.py` (`run`, `review`, `approve N`...)
+- Publishing an update: raise `__version__` in `jarvis/__init__.py`, commit, then
+  `gh release create v0.2.0 --title "0.2.0" --notes "What's new..."`. The tag must
+  match `__version__` and be a plain number like `v0.2.0`. People's JARVIS offers it
+  at their next start.
 - Architecture overview: [CLAUDE.md](CLAUDE.md). Safety design: [SECURITY.md](SECURITY.md)
 
 ## License

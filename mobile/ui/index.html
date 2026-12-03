@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<title>JARVIS</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- Sign in -->
+<main id="login" class="screen" hidden>
+  <img src="icon-192.png" alt="" class="logo">
+  <h1>JARVIS</h1>
+  <form id="login-form">
+    <input id="password" type="password" autocomplete="current-password"
+           placeholder="Password" required>
+    <button type="submit">Sign in</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</main>
+
+<!-- The app -->
+<div id="app" hidden>
+  <header>
+    <span id="dot" class="dot" title="Connection"></span>
+    <h1>JARVIS</h1>
+    <span id="status">connecting…</span>
+    <button id="speaker" class="icon" aria-pressed="true" title="Spoken replies">🔊</button>
+    <button id="logout" class="icon" title="Sign out">⎋</button>
+  </header>
+
+  <section id="chat-view" class="view">
+    <div id="messages" aria-live="polite"></div>
+    <div id="question" hidden>
+      <p id="question-text"></p>
+      <div id="yesno">
+        <button id="yes">Yes</button>
+        <button id="no" class="secondary">No</button>
+      </div>
+      <form id="answer-form" hidden>
+        <input id="answer-text" placeholder="Your answer">
+        <button type="submit">Send</button>
+      </form>
+    </div>
+    <form id="composer">
+      <input id="text" placeholder="Message JARVIS" autocomplete="off" enterkeyhint="send">
+      <button type="submit" id="send">Send</button>
+    </form>
+    <button id="talk" aria-label="Hold to talk">Hold to talk</button>
+  </section>
+
+  <section id="notes-view" class="view" hidden>
+    <textarea id="notes" placeholder="Your notes" spellcheck="true"></textarea>
+    <div id="notes-bar">
+      <span id="notes-status"></span>
+      <button id="notes-reload" class="secondary">Reload</button>
+      <button id="notes-save">Save</button>
+    </div>
+  </section>
+
+  <nav>
+    <button id="tab-chat" class="tab active">Chat</button>
+    <button id="tab-notes" class="tab">Notes</button>
+  </nav>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

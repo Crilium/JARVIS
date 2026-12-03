@@ -204,6 +204,8 @@ events.onmessage = (message) => {
     showDownload(value);
   } else if (type === "google") {
     showGoogle(value);
+  } else if (type === "update") {
+    showUpdate(value);
   }
 };
 events.onerror = () => { endJob("Connection lost"); showStatus("Reconnecting..."); };
@@ -450,8 +452,38 @@ $("close-settings").addEventListener("click", () => $("settings").classList.add(
 
 // Which tab each setting goes in ("mic" and "api_key" are the boxes in index.html).
 // Anything not listed lands in the last tab, so a new setting never goes missing.
+const updateBox = $("set-update-box");
+const updateStatus = $("update-status"), updateInstall = $("update-install");
+let updateInfo = null;
+function showUpdate(found) {          // found: { current, latest } from the startup check
+  updateInfo = found;
+  addMessage("note", `Version ${found.latest} is available (you have ${found.current}). Settings > General > Updates.`);
+  renderUpdate();
+}
+function renderUpdate(text) {
+  updateStatus.textContent = text || (updateInfo
+    ? `Version ${updateInfo.latest} is available (you have ${updateInfo.current}).`
+    : "Checks GitHub for a newer JARVIS.");
+  updateInstall.classList.toggle("hidden", !updateInfo);
+}
+$("update-check").addEventListener("click", async () => {
+  renderUpdate("Checking...");
+  const found = await api("update_check");
+  updateInfo = found.available && !found.git ? found : null;
+  renderUpdate(found.error ? found.error
+    : found.available ? (found.git ? `Version ${found.latest} is out. This is a git copy: run "git pull" in JARVIS's folder.`
+                                   : `Version ${found.latest} is available (you have ${found.current}).`)
+    : found.why || `You're on the latest version (${found.current}).`);
+});
+updateInstall.addEventListener("click", async () => {
+  updateInstall.disabled = true;
+  renderUpdate("Downloading and installing... JARVIS will restart.");
+  const result = await api("update_install");
+  if (result.error) { renderUpdate(result.error); updateInstall.disabled = false; }
+});
+
 const TABS = [
-  ["General", ["user_name", "call_me", "log_conversations"]],
+  ["General", ["user_name", "call_me", "log_conversations", "check_for_updates", "update_box"]],
   ["Look & sound", ["face", "show_orb", "show_moods", "animations", "sound_effects", "sound_volume", "preview_sounds"]],
   ["Brain", ["brain", "claude_connection", "api_key", "claude_effort", "model_routing", "claude_advisor",
              "local_model", "deep_thinking", "fresh_session_minutes", "private_mode", "cloud_eyes"]],
@@ -475,7 +507,7 @@ async function openSettings() {
   const mics = await api("mics");
   micSelect.innerHTML = "";
   mics.forEach((mic) => micSelect.append(new Option(mic.name, mic.name, false, mic.saved)));
-  const rows = { mic: micBox, api_key: keyBox, preview_sounds: previewBox };
+  const rows = { mic: micBox, api_key: keyBox, preview_sounds: previewBox, update_box: updateBox };
   for (const s of await api("settings")) rows[s.name] = settingRow(s);
   const panels = TABS.map(([, names]) => names.filter((n) => rows[n]).map((n) => rows[n]));
   const listed = new Set(TABS.flatMap(([, names]) => names));

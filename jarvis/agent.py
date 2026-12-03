@@ -42,8 +42,11 @@ from .log import log
 # Claude's own tools. The first group runs freely; the second asks you first.
 # WebFetch goes through JARVIS's approval check, which lets it through silently
 # unless private content was read in the same request (see main.approve_step).
+# Every tool's instructions are sent with EVERY message, so only tools JARVIS
+# really needs are here. Bash is left out: on Windows PowerShell does the same
+# job, and Bash's instructions are among the longest Claude Code has.
 FREE_TOOLS = ["Read", "Glob", "Grep", "WebSearch"]
-ASK_FIRST_TOOLS = ["PowerShell", "Bash", "Edit", "Write", "WebFetch"]
+ASK_FIRST_TOOLS = ["PowerShell", "Edit", "Write", "WebFetch"]
 
 # ---- Prompt-injection safety (see SECURITY.md) ----
 # Tools whose results contain OUTSIDE content (web pages, emails, other people's
@@ -320,6 +323,8 @@ class AgentBrain:
         self.unfinished = False           # a request was abandoned before Claude finished it
         self.usual_model = None           # model the session started on (None = default)
         self.advisor_failed = False       # Claude Code refused the advisor
+        self.context_tokens = 0           # size of the conversation Claude last read
+        self.usage = {}                   # tokens used by the last request (see _count)
 
     def set_model(self, model):
         """Switch the model for the next message, inside the same session, so the
@@ -407,6 +412,7 @@ class AgentBrain:
             raise AgentError(f"I couldn't start Claude Code: {error}")
         self.model = self.usual_model = model   # a new session starts on the usual model
         self.interrupting = self.unfinished = False   # nothing left over in a new session
+        self.context_tokens = 0
         proc = self.proc
         threading.Thread(target=self._read, args=(proc,), daemon=True).start()
         threading.Thread(target=self._read_errors, args=(proc,), daemon=True).start()
@@ -429,6 +435,19 @@ class AgentBrain:
                 if "advisor" in line.lower():     # e.g. not on this plan: start without it
                     self.advisor_failed = True
                 log.warning("Claude Code: %s", line.strip()[:500])
+
+    def _count(self, usage):
+        """Add up one call to Claude. Each step of a request (every tool use) is a
+        separate call that re-reads the whole conversation: "cache_read" is the
+        cheap part Claude remembered, "fresh" and "cache_write" are full price."""
+        fresh = usage.get("input_tokens", 0)
+        write = usage.get("cache_creation_input_tokens", 0)
+        read = usage.get("cache_read_input_tokens", 0)
+        self.usage["calls"] += 1
+        self.usage["fresh"] += fresh
+        self.usage["cache_write"] += write
+        self.usage["cache_read"] += read
+        self.context_tokens = fresh + write + read
 
     def restart(self):
         self.stop(keep_mcp=True)
@@ -485,6 +504,7 @@ class AgentBrain:
             self.start()
         self._clear_leftovers()
         self.models_used = []
+        self.usage = {"calls": 0, "fresh": 0, "cache_write": 0, "cache_read": 0, "output": 0}
         message = {"type": "user", "message": {"role": "user", "content": text}}
         try:
             self.proc.stdin.write(json.dumps(message) + "\n")
@@ -538,6 +558,10 @@ class AgentBrain:
                         model = inner.get("message", {}).get("model")
                         if model and model not in self.models_used:
                             self.models_used.append(model)   # which model answered
+                        self._count(inner.get("message", {}).get("usage") or {})
+                    elif inner.get("type") == "message_delta":
+                        self.usage["output"] += (inner.get("usage") or {}).get(
+                            "output_tokens", 0)
                     if inner.get("type") == "content_block_delta" and \
                             delta.get("type") == "text_delta":
                         yield ("text", delta.get("text", ""))

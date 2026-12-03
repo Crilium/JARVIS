@@ -1,0 +1,73 @@
+:root {
+  --bg: #0b1220; --panel: #131c2f; --line: #223049; --text: #e6edf7;
+  --muted: #8a99b5; --accent: #38bdf8; --accent-text: #04202e; --bad: #f87171;
+  --good: #4ade80;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+[hidden] { display: none !important; }
+button, input, textarea { font: inherit; color: inherit; }
+button {
+  background: var(--accent); color: var(--accent-text); border: 0; border-radius: 12px;
+  padding: 12px 18px; font-weight: 600; min-height: 44px;
+}
+button.secondary { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+button.icon { background: none; color: var(--text); padding: 6px 10px; min-height: 40px; font-size: 20px; }
+button.icon[aria-pressed="false"] { opacity: .4; }
+input, textarea {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  width: 100%;
+}
+.error { color: var(--bad); min-height: 1.4em; margin: 8px 0 0; }
+
+.screen { display: flex; flex-direction: column; align-items: center; justify-content: center;
+  height: 100%; padding: 24px 16px; }
+.screen form { width: 100%; max-width: 360px; display: grid; gap: 12px; }
+.logo { width: 96px; height: 96px; border-radius: 24px; }
+
+#app { display: flex; flex-direction: column; height: 100%;
+  padding-top: env(safe-area-inset-top); }
+header { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  border-bottom: 1px solid var(--line); }
+header h1 { font-size: 18px; margin: 0; letter-spacing: .12em; }
+#status { color: var(--muted); font-size: 14px; flex: 1; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+.dot.on { background: var(--good); }
+.dot.off { background: var(--bad); }
+
+.view { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 12px; gap: 8px; }
+#messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+  padding: 4px 0; }
+.msg { max-width: 85%; padding: 10px 14px; border-radius: 16px; white-space: pre-wrap;
+  overflow-wrap: anywhere; }
+.msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-text); }
+.msg.jarvis { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+.msg.note { align-self: center; color: var(--muted); font-size: 14px; background: none; }
+.msg .replay { background: none; border: 0; color: var(--muted); padding: 0 0 0 8px;
+  min-height: 0; font-size: 14px; }
+#question { background: var(--panel); border: 1px solid var(--accent); border-radius: 14px;
+  padding: 12px; }
+#question p { margin: 0 0 10px; }
+#yesno { display: flex; gap: 10px; }
+#yesno button { flex: 1; }
+#answer-form { display: flex; gap: 8px; }
+#composer { display: flex; gap: 8px; }
+#talk { width: 100%; min-height: 64px; font-size: 18px; border-radius: 32px;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none; }
+#talk.recording { background: var(--bad); color: #fff; }
+#talk:disabled { opacity: .5; }
+
+#notes { flex: 1; resize: none; font-family: ui-monospace, Consolas, monospace; font-size: 15px; }
+#notes-bar { display: flex; align-items: center; gap: 8px; }
+#notes-status { flex: 1; color: var(--muted); font-size: 14px; }
+
+nav { display: flex; border-top: 1px solid var(--line);
+  padding-bottom: env(safe-area-inset-bottom); }
+.tab { flex: 1; background: none; color: var(--muted); border-radius: 0; }
+.tab.active { color: var(--accent); }

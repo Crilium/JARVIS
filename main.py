@@ -18,8 +18,8 @@ import threading
 import time
 
 from jarvis import (activity, agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance,
-                    learner, loop_guard, media, memory, online_voice, permissions, profile, router, routines, settings,
-                    skills, telegram, tools, voice, widgets)
+                    learner, loop_guard, media, memory, mobile, online_voice, permissions, profile, router, routines, settings,
+                    skills, telegram, updater, tools, voice, widgets)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -61,16 +61,35 @@ SOUND_EFFECTS = True
 SOUND_VOLUME = 0.4
 ANIMATIONS = True
 
-# How often the Claude brain asks for your OK before commands, file changes,
-# emails and calendar events (setting ask_permission), most to least:
-#   every_step   ask before each change, one at a time
-#   every_change ask about every change, all in one list per request
+# How often the Claude brain asks for your OK before it changes things or acts for
+# you (setting ask_permission), most to least. Looking things up is never asked.
+#   every_step   asks before each change, one question at a time
+#   every_change lists every change it plans for the request and asks once
 #   risky_only   harmless, undoable changes just happen (edits are backed up);
-#                risky ones are asked, in one list per request
-#   never        just do it. Still asks if he's read something from outside (a web
-#                page, email, file) in that request, as it could be steering him.
+#                risky ones are listed and asked once per request
+#   never        no questions. Exception: with no approved list, it still asks about
+#                each change once it has read something from outside (a web page,
+#                email, file, the screen) in that request, as that could be steering
+#                it. See SECURITY.md.
 PERMISSION_LEVELS = ["every_step", "every_change", "risky_only", "never"]
 ASK_PERMISSION = "risky_only"
+
+# What the brain is told about the level at the start of each request (the system
+# prompt can't change while Claude is running). risky_only needs no note: it is
+# what the system prompt already describes.
+PERMISSION_NOTES = {
+    "every_step": "[Approval setting: the user approves every change one at a time. "
+                  "Don't call request_approval; just carry on, and each step is "
+                  "asked as it happens.]\n",
+    "every_change": "[Approval setting: the user wants to approve EVERY change, not "
+                    "just risky ones. Before your first step that changes anything "
+                    "(creating, editing, renaming, moving, deleting, sending, "
+                    "installing...), call request_approval ONCE listing all of them, "
+                    "then carry them out. Reading and looking things up need no "
+                    "approval.]\n",
+    "never": "[Approval setting: the user doesn't want to be asked. Don't call "
+             "request_approval; just do what was asked.]\n",
+}
 
 # Safety limit on how many rounds of PC actions Gemma may take for one request
 MAX_ACTIONS_PER_REQUEST = 12
@@ -172,7 +191,7 @@ MAYBE_NOT_FOR_YOU = (
 
 LAST_REPLY = ""     # the text of JARVIS's last full reply (sent back to the phone)
 CUT_OFF = None      # where JARVIS was when the user paused him (see carry_on)
-CHANNEL = None      # "phone" while answering a message from the phone (telegram.py)
+CHANNEL = None      # "phone" (Telegram) or "mobile" (the phone app) while answering a message from the phone
 
 
 def speaking():
@@ -332,7 +351,7 @@ def ask_jarvis(user_input, uncertain=False, full_model=False, note=""):
     global BUSY_WITH
     tools.LAST_USER_TEXT = user_input
     face.state("thinking")
-    note = handled_without_brain() + note
+    note = handled_without_brain() + PERMISSION_NOTES.get(ASK_PERMISSION, "") + note
     note += MAYBE_NOT_FOR_YOU if uncertain else ""
     desktop.start_request()
     BUSY_WITH = "working on a request"
@@ -357,6 +376,8 @@ def pick_model(user_input, full_model=False):
         model, category, reason = router.FULL_MODEL, "complex", "routine or interview"
     else:
         model, category, reason = router.choose(user_input)
+    if model == router.FAST_MODEL and _full_model_is_warm():
+        model, reason = router.FULL_MODEL, "full model still remembers this conversation"
     try:
         brain.set_model(model)
     except Exception as error:
@@ -372,6 +393,23 @@ def pick_model(user_input, full_model=False):
     return f"{model} ({category}: {reason})"
 
 
+# Claude remembers ("caches") the conversation for about 5 minutes, and reading
+# it from that memory costs a tenth of the usual price. Each model has its own
+# memory, so jumping to the quick model mid-chat means it reads EVERYTHING at full
+# price, which costs more than letting the full model answer from memory.
+CACHE_MINUTES = 5
+QUICK_SWITCH_TOKENS = 8000   # below this the switch is cheap either way
+
+
+def _full_model_is_warm(now=None):
+    """True if the full model answered recently enough that it still has the
+    conversation cached, and that conversation is big enough to matter."""
+    now = now or time.time()
+    return (_last_asked is not None and now - _last_asked < CACHE_MINUTES * 60
+            and brain.model not in (router.FAST_MODEL, "?")
+            and brain.context_tokens > QUICK_SWITCH_TOKENS)
+
+
 # ---- A fresh Claude session after a quiet spell (saves Claude usage) ----
 # Every message re-sends the whole conversation so far, and once Claude's cache
 # of it has expired (after a few quiet minutes) the next message pays for all of
@@ -379,7 +417,11 @@ def pick_model(user_input, full_model=False):
 # new, empty session in the background. His long-term memory carries over as
 # always, and his first message afterwards gets a short recap of the last
 # exchanges, so "what was I saying?" still works.
+# The same happens, a minute after a request, once the conversation has grown
+# past FRESH_SESSION_TOKENS: every message (and every tool step within it) re-reads
+# all of it, so a long session makes even "what time is it?" expensive.
 FRESH_SESSION_MINUTES = 20     # setting fresh_session_minutes (0 = never)
+FRESH_SESSION_TOKENS = 60000   # setting fresh_session_tokens (0 = never)
 _brain_lock = threading.Lock()  # a fresh start never happens mid-request
 _last_asked = None              # when Claude last answered (None: nothing since a fresh start)
 _recap = ""                     # recap for the first message of the fresh session
@@ -430,13 +472,20 @@ def refresh_idle_brain(now=None):
     """Start a fresh Claude session if he's been idle long enough. True if done."""
     global _last_asked, _recap
     now = now or time.time()
-    if (not FRESH_SESSION_MINUTES or _last_asked is None or BUSY_WITH
-            or now - _last_asked < FRESH_SESSION_MINUTES * 60 or not brain.running()):
+    if _last_asked is None or BUSY_WITH or not brain.running():
+        return False
+    quiet = FRESH_SESSION_MINUTES and now - _last_asked >= FRESH_SESSION_MINUTES * 60
+    too_long = FRESH_SESSION_TOKENS and brain.context_tokens > FRESH_SESSION_TOKENS
+    if not (quiet or too_long):
         return False
     if not _brain_lock.acquire(blocking=False):
         return False
     try:
-        log.info("Fresh Claude session after %.0f quiet minutes", (now - _last_asked) / 60)
+        if quiet:
+            log.info("Fresh Claude session after %.0f quiet minutes", (now - _last_asked) / 60)
+        else:
+            log.info("Fresh Claude session: the conversation reached %d tokens",
+                     brain.context_tokens)
         _recap = recap_of(conversation)
         brain.restart()
         _last_asked = None
@@ -502,7 +551,6 @@ def _ask_claude(user_input, note="", full_model=False):
                 reply.pause()            # finish talking before acting or asking
                 if name == "request_approval":
                     plan_ok = approve_plan(args.get("steps") or [], answer)
-                    exposure.since_plan = False
                 elif name == "approve":
                     allow = approve_step(args.get("tool_name", ""),
                                          args.get("input") or {}, plan_ok, exposure)
@@ -526,6 +574,11 @@ def _ask_claude(user_input, note="", full_model=False):
             CUT_OFF["exposure"] = exposure   # the continuation is the same answer
         log.info("Model: %s -> answered by %s", model,
                  ", ".join(brain.models_used) or "(no reply)")
+        used = brain.usage or {}
+        log.info("Tokens: %d calls, %d full price + %d cached-write + %d cached-read in, "
+                 "%d out; conversation now %d", used.get("calls", 0), used.get("fresh", 0),
+                 used.get("cache_write", 0), used.get("cache_read", 0),
+                 used.get("output", 0), brain.context_tokens)
     # Keep a copy so Gemma has the context if he has to take over
     conversation.extend([{"role": "user", "content": user_input},
                          {"role": "assistant", "content": reply.text}])
@@ -585,13 +638,12 @@ class Exposure:
     def __init__(self):
         self.untrusted = False          # read any outside content
         self.private = False            # read anything private
-        self.since_plan = False         # read outside content since a plan was approved
         self.remembered = False         # the brain saved a memory itself
 
     def saw(self, tool_name):
         kind = agent.tool_kind(tool_name)
         if kind in agent.UNTRUSTED_SOURCES:
-            self.untrusted = self.since_plan = True
+            self.untrusted = True
         if kind in agent.PRIVATE_SOURCES:
             self.private = True
 
@@ -616,12 +668,11 @@ def approve_step(tool_name, tool_input, plan_ok, exposure):
     if ASK_PERMISSION == "never" and not exposure.untrusted:
         print(f"   [{detail}]{back_up_before(tool_name, tool_input)}")
         return True
-    if plan_ok and not exposure.since_plan:
+    if plan_ok:
+        # The user said yes to the whole plan, so every step runs without asking
+        # again until this request is finished, even after reading files or pages.
         print(f"   [approved: {detail}]{back_up_before(tool_name, tool_input)}")
         return True
-    if plan_ok:
-        print("   (I've read outside content since you approved the plan, so I'm "
-              "checking this step with you.)")
     print(f"   [{detail}]")
     if not confirm(question):
         return False
@@ -759,6 +810,8 @@ def say(text):
     face.said_done()
     if CHANNEL == "phone":
         telegram.send(text)                       # you're on the phone, not here
+    elif CHANNEL == "mobile":
+        mobile.reply(text)                        # shown (and spoken) in the phone app
     elif SPEAK_REPLIES:
         voice.speak(text)
 
@@ -780,6 +833,12 @@ def ask_aloud(question, hint="", timeout=8):
         face.said_done()
         answer = telegram.ask(question + (f" {hint}" if hint else ""))
         print(f"You (phone): {answer or '(no answer)'}")
+        return answer
+    if CHANNEL == "mobile":                       # ask in the phone app, wait for its answer
+        face.said(voice.strip_emotions(question))
+        face.said_done()
+        answer = mobile.ask(question, hint)
+        print(f"You (phone app): {answer or '(no answer)'}")
         return answer
     say(question)
     answer = ""
@@ -955,14 +1014,21 @@ settings.register(
     "bool", lambda: cloud.PRIVATE_MODE, lambda v: setattr(cloud, "PRIVATE_MODE", v))
 settings.register(
     "ask_permission",
-    "How often JARVIS asks for the user's OK before commands, file changes, emails "
-    "and calendar events, most to least: every_step = before each one, one at a "
-    "time; every_change = every change, but all in one list per request; risky_only "
-    "= harmless, undoable steps (new folders and files, renaming, edits, which are "
-    "backed up) just happen, and deleting, overwriting, sending, installing and "
-    "anything unclear are asked in one list; never = just do it (he still asks if "
-    "something he read from outside, like a web page or email, could be behind a "
-    "step). 'Ask me before everything' -> every_step; 'stop asking me' -> never.",
+    "How much JARVIS checks with the user before he changes things or acts for them "
+    "(running commands, creating, editing or deleting files, sending email, adding "
+    "calendar events, installing). Looking things up is never asked. From most to "
+    "least asking: every_step = asks before each change, one at a time; "
+    "every_change = lists everything he is about to change and asks once, and a yes "
+    "covers the whole list; risky_only (default) = harmless, undoable things (new "
+    "folders and files, renaming, edits, which are backed up first) just happen, "
+    "while deleting, overwriting, sending, installing, anything outside the user's "
+    "own folders and anything unclear are listed and asked once; never = no "
+    "questions. Once the user says yes to a list, he does all of it without asking "
+    "again. One exception at every level: if he has read something written by "
+    "other people during the request (a web page, email, calendar entry, file or "
+    "the screen) and the user hasn't approved a list, he asks about each change, "
+    "since that content could be steering him. 'Ask me before everything' -> "
+    "every_step; 'show me the plan first' -> every_change; 'stop asking me' -> never.",
     "choice", lambda: ASK_PERMISSION, _set_global("ASK_PERMISSION"),
     choices=PERMISSION_LEVELS)
 settings.register(
@@ -979,11 +1045,24 @@ settings.register(
     "number", lambda: FRESH_SESSION_MINUTES, _set_global("FRESH_SESSION_MINUTES"),
     low=0, high=120, step=1)
 settings.register(
+    "fresh_session_tokens",
+    "Once a Claude conversation grows past this many tokens, JARVIS starts a fresh "
+    "one a minute after the reply (with a short recap and his memories), because "
+    "every new message re-reads the whole conversation. 0 = never.",
+    "number", lambda: FRESH_SESSION_TOKENS, _set_global("FRESH_SESSION_TOKENS"),
+    low=0, high=500000)
+settings.register(
     "skills",
     "Use Agent Skills: folders of extra instructions (each with a SKILL.md) in "
     "JARVIS's skills folder or ~/.agents/skills. 'Install the skill in Downloads', "
     "'what skills do you have?'",
     "bool", lambda: skills.ENABLED, lambda v: setattr(skills, "ENABLED", v))
+settings.register(
+    "check_for_updates",
+    "When JARVIS starts, he checks GitHub once for a newer version and mentions it. "
+    "He never installs anything without being told ('update yourself'). 'Stop "
+    "checking for updates' -> off.",
+    "bool", lambda: updater.ENABLED, lambda v: setattr(updater, "ENABLED", v))
 settings.register(
     "auto_remember",
     "After each conversation, the local model (on this PC) picks out lasting facts "
@@ -1002,6 +1081,21 @@ settings.register(
     "once with extras\\set_telegram.py). Replies and yes/no questions go back by "
     "message. OFF = phone messages are ignored.",
     "bool", lambda: telegram.ENABLED, _set_phone_messages)
+def _set_phone_app(value):
+    mobile.ENABLED = bool(value) and mobile.is_set_up()     # needs a password first
+    if mobile.ENABLED:
+        mobile.start(sys.modules[__name__])
+    else:
+        mobile.stop()
+
+
+settings.register(
+    "phone_app",
+    "Let the user open JARVIS from their Android phone (a private web app reached "
+    "through Tailscale, set up once with extras\\set_phone_app.py): chat, push-to-talk, "
+    "spoken replies and notes. OFF = the phone app is closed. It can't be switched ON "
+    "until a password has been set.",
+    "bool", lambda: mobile.ENABLED, _set_phone_app)
 settings.register(
     "phone_alerts",
     "Also send JARVIS's routines (morning briefing, email checks) and alerts (timers, "
@@ -1234,6 +1328,8 @@ def handle(user_input, uncertain=False, note="", full_model=False):
             return power_down()
         if command in RESTART_PHRASES:
             return restart()
+        if command in UPDATE_PHRASES:
+            return update_jarvis()
         if command in AMBIGUOUS_SHUTDOWN:
             # "Shut down" could mean JARVIS or the PC: ask
             answer = ask_aloud("Me, sir, or the computer?").lower()
@@ -1385,6 +1481,8 @@ def run_event(event):
         return outcome or "done"
     if kind == "phone":
         return phone_request(event[1])
+    if kind == "mobile":
+        return mobile_request(event[1])
     if kind == "curious":
         asking = question_for("a quiet moment after a conversation")
         if not asking:
@@ -1421,6 +1519,35 @@ def phone_request(text):
         telegram.send("Sorry, sir, something went wrong with that one.")
     finally:
         CHANNEL = None
+    return "quiet"                       # nobody here to listen for a follow-up
+
+
+MOBILE_NOTE = ("(Sent by the user from the JARVIS app on their phone: they're away from the "
+               "PC. Your reply is shown on the phone and read aloud there, so keep it "
+               "natural to hear, a little longer than a spoken one at most, no markdown.)\n")
+
+
+def mobile_request(text):
+    """A request from the phone app (jarvis/mobile.py): answered like a typed one,
+    with the reply and any yes/no questions going back to the phone."""
+    global CHANNEL
+    if not mobile.ready():
+        log.info("Phone app request not answered (the phone app is off)")
+        return "quiet"
+    print(f"You (phone app): {text}")
+    logfile.heard(text, "phone app")
+    face.heard(text)
+    CHANNEL = "mobile"
+    mobile.state("thinking")
+    try:
+        ask_jarvis(text, note=MOBILE_NOTE)
+        mobile.reply(LAST_REPLY or "Nothing to report, sir.")
+    except Exception:
+        log.exception("Problem answering a phone app request")
+        mobile.reply("Sorry, sir, something went wrong with that one.")
+    finally:
+        CHANNEL = None
+        mobile.state("idle")
     return "quiet"                       # nobody here to listen for a follow-up
 
 
@@ -1471,20 +1598,74 @@ RESTART_PHRASES = {
     "restart yourself", "reboot yourself", "restart jarvis", "reboot jarvis",
     "reload yourself", "start yourself again",
 }
+UPDATE_PHRASES = {
+    "update yourself", "update jarvis", "check for updates", "check for an update",
+    "look for updates", "is there an update", "are there any updates", "get the latest version",
+}
+
+
+def update_jarvis():
+    """Look for a newer JARVIS on GitHub and, if the user says yes, install it and
+    restart. Only ever started by the user's own words or the Update button, never
+    by the AI, because it downloads and runs new code."""
+    found = updater.check()
+    if found["why"] and not found["latest"]:
+        say(f"I couldn't check for updates, sir. {found['why']}")
+        return "done"
+    if not found["available"]:
+        say(f"You're on the latest version, sir: {found['current']}.")
+        return "done"
+    if found["git"]:
+        say(f"Version {found['latest']} is out, sir, but I'm running from a git copy, "
+            "so update me with 'git pull' in my folder.")
+        return "done"
+    if not confirm(f"Version {found['latest']} is out, and I'm on {found['current']}. "
+                   "Shall I install it and restart?"):
+        say("Very good, I'll stay as I am.")
+        return "done"
+    if BACKGROUND:
+        tasks = " and ".join(sorted(BACKGROUND))
+        if not confirm(f"I'm still {tasks}. Stop that and update, sir?"):
+            say("Very good, I'll carry on.")
+            return "done"
+    say("Downloading the update, sir. One moment.")
+    try:
+        changed = updater.install(found["zip_url"], found["latest"])
+    except Exception as error:
+        log.exception("Update failed")
+        say(f"The update didn't work, sir, and nothing was changed. {error}")
+        return "done"
+    log.info("Updated %s -> %s (%d files)", found["current"], found["latest"], changed)
+    return restart(after_update=found["latest"])
+
+
+def check_for_update_quietly():
+    """At startup: if a newer release exists, tell the window (an Update banner)
+    and mention it once. Installs nothing."""
+    if not updater.ENABLED or updater.is_git_checkout():
+        return
+    found = updater.check()
+    if found["available"]:
+        face._send("update", {"current": found["current"], "latest": found["latest"]})
+        say(f"Version {found['latest']} of me is available, sir. "
+            "Say 'update yourself' when you're ready.")
+
+
 POWERING_DOWN = False
 RESTARTING = False    # start a fresh JARVIS once this one has closed
 
 
-def restart():
+def restart(after_update=None):
     """Restart JARVIS by voice: like powering down, then he starts again."""
     global RESTARTING
-    if BACKGROUND:
+    if BACKGROUND and not after_update:
         tasks = " and ".join(sorted(BACKGROUND))
         if not confirm(f"I'm still {tasks}. Stop that and restart, sir?"):
             say("Very good, I'll carry on.")
             return "done"
     RESTARTING = True
-    message = "Restarting. Back in a moment, sir."
+    message = ("Updated to version %s. Restarting, sir." % after_update if after_update
+               else "Restarting. Back in a moment, sir.")
     print(f"\nJARVIS: {profile.personalize(message)}")
     say(message)
     logfile.log.info("Restarting by voice command")
@@ -1578,8 +1759,8 @@ atexit.register(shutdown)
 def power_down_jarvis():
     """Tool: the brain decided the user wants JARVIS himself to close."""
     global POWERING_DOWN
-    if CHANNEL == "phone":
-        return ("Not done: JARVIS can't be switched off by phone message, because "
+    if CHANNEL in ("phone", "mobile"):
+        return ("Not done: JARVIS can't be switched off from the phone, because "
                 "nobody could start him again from there. Tell the user so.")
     POWERING_DOWN = True
     logfile.log.info("Powering down (asked in conversation)")
@@ -1841,7 +2022,9 @@ def start_engines(ask_about_mic=True):
         say(f"While I was away, {names} finished, sir.")
     routines.start(events)   # morning briefing, email checks, meeting reminders...
     telegram.start(events)   # messages from the phone, once set up (telegram.py)
+    mobile.start(sys.modules[__name__])   # the phone app, if switched on (mobile.py)
     threading.Thread(target=_watch_for_quiet, name="fresh-session", daemon=True).start()
+    threading.Thread(target=check_for_update_quietly, name="update-check", daemon=True).start()
 
 
 def main():

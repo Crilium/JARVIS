@@ -571,6 +571,17 @@ def _speak_offline(text):
         media.release()
 
 
+def synthesize_for_phone(text):
+    """JARVIS's voice for the phone app: (audio bytes, file type such as ".wav").
+    Made with the same voice as at the PC, but played on the phone."""
+    text = clean_for_speech(strip_emotions(text))
+    if not text:
+        raise ValueError("Nothing to say.")
+    path = _synthesize(text)
+    with open(path, "rb") as f:
+        return f.read(), os.path.splitext(path)[1].lower()
+
+
 def speak(text):
     text = clean_for_speech(strip_emotions(text))
     if not text:
@@ -880,6 +891,25 @@ def _transcribe(pcm, fallback_text):
 def _clean_command(text):
     """Tidy a transcript into a command: drop surrounding punctuation."""
     return text.strip().strip(".,!?;: ").strip()
+
+
+def transcribe_wav(data):
+    """The words in a recording from the phone app (WAV bytes: 16 kHz, 16-bit, mono).
+    Returns "" if it was too short or silent; raises ValueError if it isn't that kind
+    of recording."""
+    import io
+    import wave
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            right_kind = (w.getframerate(), w.getsampwidth(), w.getnchannels()) == (SAMPLE_RATE, 2, 1)
+            pcm = w.readframes(w.getnframes())
+    except (wave.Error, EOFError):
+        raise ValueError("That isn't a WAV recording.")
+    if not right_kind:
+        raise ValueError("The recording must be 16 kHz, 16-bit, mono WAV.")
+    if len(pcm) < SAMPLE_RATE * 2 * 0.3:
+        return ""
+    return _clean_command(_whisper.transcribe(pcm))
 
 
 # ==========================================

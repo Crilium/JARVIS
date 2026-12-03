@@ -211,8 +211,8 @@ button.primary:hover { box-shadow: 0 0 14px rgba(31,182,255,.45); }
 .setting input[type=range] { width: 150px; padding: 0; }
 .number-control { display: flex; align-items: center; gap: 8px; }
 .number-control input[type=number] { width: 84px; flex: none; padding: 6px 2px 6px 8px; }
-#set-mic-box, #set-key-box, #set-preview-box { display: none; }   /* shown once moved into a tab */
-#settings-list #set-mic-box, #settings-list #set-key-box, #settings-list #set-preview-box { display: grid; }
+#set-mic-box, #set-key-box, #set-preview-box, #set-update-box { display: none; }   /* shown once moved into a tab */
+#settings-list #set-mic-box, #settings-list #set-key-box, #settings-list #set-preview-box, #settings-list #set-update-box { display: grid; }
 #set-key-box .control { min-width: 260px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 14px 28px 0; border-bottom: 1px solid rgba(31,182,255,.22); }
 .overlay .tabs button {
