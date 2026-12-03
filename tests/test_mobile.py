@@ -12,6 +12,7 @@ import urllib.request
 import wave
 
 import sys
+import tempfile
 
 import pytest
 
@@ -23,8 +24,17 @@ from jarvis import mobile, voice, widgets  # noqa: E402
 
 
 @pytest.fixture
-def phone(monkeypatch, tmp_path):
-    """A running server with a stand-in core, a fake password vault and temp notes."""
+def phone(monkeypatch):
+    """A running server with a stand-in core, a fake password vault and temp notes.
+    (A plain temporary folder, not pytest's tmp_path: on some Windows PCs pytest
+    can't clean up its own temp folders and crashes at the very end.)"""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        yield from _running_server(monkeypatch, folder)
+
+
+def _running_server(monkeypatch, folder):
+    from pathlib import Path
+    tmp_path = Path(folder)
     vault = {}
     monkeypatch.setattr(mobile, "_secret", lambda name: vault.get(name, ""))
     monkeypatch.setattr(mobile, "_save_secret", lambda name, value: vault.__setitem__(name, value))
