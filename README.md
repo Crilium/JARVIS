@@ -152,6 +152,20 @@ Delete the JARVIS folder, the JARVIS shortcuts on your Desktop and Start menu, a
   `gh release create v0.2.0 --title "0.2.0" --notes "What's new..."`. The tag must
   match `__version__` and be a plain number like `v0.2.0`. People's JARVIS offers it
   at their next start.
+- Testing an update before others get it (do this for a release's first real run).
+  An update never replaces a git checkout, so test on a copy without `.git`:
+  1. Copy the JARVIS folder (with its `.venv`) somewhere else and delete the copy's `.git`
+     folder. Edit the copy's `jarvis/__init__.py` so `__version__` is older than the
+     release (for example `0.1.0`).
+  2. Start the copy and say "check for updates". It should report the new version and
+     ask. Say yes.
+  3. It should download, restart, and report the new version. Check that your settings
+     and memories are untouched, and that the replaced files are kept in
+     `%USERPROFILE%\.jarvis\update_backup`.
+  4. If something went wrong, the log (`logs\jarvis.log`) says what, and the backup
+     folder holds the old files to copy back. Fix it, then publish a newer version.
+- Small updates get small numbers (`v0.1.2`); big features get bigger ones (`v0.2.0`).
+  Docs-only changes don't need a release.
 - Architecture overview: [CLAUDE.md](CLAUDE.md). Safety design: [SECURITY.md](SECURITY.md)
 
 ## License
