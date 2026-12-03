@@ -48,6 +48,7 @@ header h1 { font-size: 18px; margin: 0; letter-spacing: .12em; }
   overflow-wrap: anywhere; }
 .msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-text); }
 .msg.jarvis { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+.msg.live::after { content: " ▍"; opacity: .5; }
 .msg.note { align-self: center; color: var(--muted); font-size: 14px; background: none; }
 .msg .replay { background: none; border: 0; color: var(--muted); padding: 0 0 0 8px;
   min-height: 0; font-size: 14px; }
