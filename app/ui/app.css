@@ -209,6 +209,8 @@ button.primary:hover { box-shadow: 0 0 14px rgba(31,182,255,.45); }
 .setting .control { grid-row: 1 / span 2; grid-column: 2; min-width: 150px; }
 .setting input[type=checkbox] { width: 20px; height: 20px; }
 .setting input[type=range] { width: 150px; padding: 0; }
+.number-control { display: flex; align-items: center; gap: 8px; }
+.number-control input[type=number] { width: 64px; }
 #set-mic-box, #set-key-box, #set-preview-box { display: none; }   /* shown once moved into a tab */
 #settings-list #set-mic-box, #settings-list #set-key-box, #settings-list #set-preview-box { display: grid; }
 #set-key-box .control { min-width: 260px; }

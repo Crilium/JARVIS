@@ -20,10 +20,11 @@ _TRUE = {"on", "true", "yes", "enable", "enabled", "1", "activate", "start"}
 _FALSE = {"off", "false", "no", "disable", "disabled", "0", "deactivate", "stop"}
 
 
-def register(name, description, kind, get, set, choices=None, low=None, high=None):
-    """kind is 'bool', 'number', 'choice' or 'text'."""
+def register(name, description, kind, get, set, choices=None, low=None, high=None, step=None):
+    """kind is 'bool', 'number', 'choice' or 'text'. For numbers, step is how far
+    one notch of the settings slider moves (whole numbers, quarters...)."""
     _registry[name] = dict(description=description, kind=kind, get=get, set=set,
-                           choices=choices, low=low, high=high)
+                           choices=choices, low=low, high=high, step=step)
 
 
 def _parse(spec, value):
@@ -82,7 +83,7 @@ def describe_all():
     its allowed choices or range."""
     return [{"name": name, "description": spec["description"], "kind": spec["kind"],
              "value": spec["get"](), "choices": spec["choices"],
-             "low": spec["low"], "high": spec["high"]}
+             "low": spec["low"], "high": spec["high"], "step": spec["step"]}
             for name, spec in _registry.items()]
 
 
