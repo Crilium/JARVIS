@@ -58,12 +58,17 @@ Commands and file changes are sorted into tiers (`jarvis/permissions.py`):
 The setting `ask_permission` (`main.ASK_PERMISSION`) sets how much is asked:
 
 - `every_step`: implied steps are asked too, each step on its own.
-- `every_change`: implied steps are asked too; Claude lists every step that needs
-  asking first and the user approves the whole list once (`request_approval`).
+- `every_change`: implied steps are asked too. At the start of each request Claude
+  is told (`main.PERMISSION_NOTES`) to list every change it plans, and the user
+  approves the whole list once (`request_approval`).
 - `risky_only` (default): the tiers above; asked steps go in one list per request.
 - `never`: nothing is asked, unless the request has read outside content (then
-  every non-free step is asked, as with the other levels). Files are still backed
-  up before edits. The web-fetch and settings/memory checks below still apply.
+  every non-free step is asked one at a time, as with the other levels, unless a
+  list was already approved). Files are still backed up before edits. The web-fetch
+  and settings/memory checks below still apply.
+
+Reading a file, searching, looking at the screen or operating an app counts as
+reading outside content, as do web pages, email, calendar entries and the notepad.
 
 Read-only steps are never asked at any level.
 
