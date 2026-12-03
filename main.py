@@ -19,7 +19,7 @@ import time
 
 from jarvis import (activity, agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance,
                     learner, loop_guard, media, memory, mobile, online_voice, permissions, profile, router, routines, settings,
-                    skills, telegram, tools, voice, widgets)
+                    skills, telegram, updater, tools, voice, widgets)
 from jarvis import log as logfile
 from jarvis.log import log
 from jarvis.personality import system_prompt
@@ -1058,6 +1058,12 @@ settings.register(
     "'what skills do you have?'",
     "bool", lambda: skills.ENABLED, lambda v: setattr(skills, "ENABLED", v))
 settings.register(
+    "check_for_updates",
+    "When JARVIS starts, he checks GitHub once for a newer version and mentions it. "
+    "He never installs anything without being told ('update yourself'). 'Stop "
+    "checking for updates' -> off.",
+    "bool", lambda: updater.ENABLED, lambda v: setattr(updater, "ENABLED", v))
+settings.register(
     "auto_remember",
     "After each conversation, the local model (on this PC) picks out lasting facts "
     "about the user that JARVIS didn't save himself, and remembers them. Uses the "
@@ -1322,6 +1328,8 @@ def handle(user_input, uncertain=False, note="", full_model=False):
             return power_down()
         if command in RESTART_PHRASES:
             return restart()
+        if command in UPDATE_PHRASES:
+            return update_jarvis()
         if command in AMBIGUOUS_SHUTDOWN:
             # "Shut down" could mean JARVIS or the PC: ask
             answer = ask_aloud("Me, sir, or the computer?").lower()
@@ -1590,20 +1598,74 @@ RESTART_PHRASES = {
     "restart yourself", "reboot yourself", "restart jarvis", "reboot jarvis",
     "reload yourself", "start yourself again",
 }
+UPDATE_PHRASES = {
+    "update yourself", "update jarvis", "check for updates", "check for an update",
+    "look for updates", "is there an update", "are there any updates", "get the latest version",
+}
+
+
+def update_jarvis():
+    """Look for a newer JARVIS on GitHub and, if the user says yes, install it and
+    restart. Only ever started by the user's own words or the Update button, never
+    by the AI, because it downloads and runs new code."""
+    found = updater.check()
+    if found["why"] and not found["latest"]:
+        say(f"I couldn't check for updates, sir. {found['why']}")
+        return "done"
+    if not found["available"]:
+        say(f"You're on the latest version, sir: {found['current']}.")
+        return "done"
+    if found["git"]:
+        say(f"Version {found['latest']} is out, sir, but I'm running from a git copy, "
+            "so update me with 'git pull' in my folder.")
+        return "done"
+    if not confirm(f"Version {found['latest']} is out, and I'm on {found['current']}. "
+                   "Shall I install it and restart?"):
+        say("Very good, I'll stay as I am.")
+        return "done"
+    if BACKGROUND:
+        tasks = " and ".join(sorted(BACKGROUND))
+        if not confirm(f"I'm still {tasks}. Stop that and update, sir?"):
+            say("Very good, I'll carry on.")
+            return "done"
+    say("Downloading the update, sir. One moment.")
+    try:
+        changed = updater.install(found["zip_url"], found["latest"])
+    except Exception as error:
+        log.exception("Update failed")
+        say(f"The update didn't work, sir, and nothing was changed. {error}")
+        return "done"
+    log.info("Updated %s -> %s (%d files)", found["current"], found["latest"], changed)
+    return restart(after_update=found["latest"])
+
+
+def check_for_update_quietly():
+    """At startup: if a newer release exists, tell the window (an Update banner)
+    and mention it once. Installs nothing."""
+    if not updater.ENABLED or updater.is_git_checkout():
+        return
+    found = updater.check()
+    if found["available"]:
+        face._send("update", {"current": found["current"], "latest": found["latest"]})
+        say(f"Version {found['latest']} of me is available, sir. "
+            "Say 'update yourself' when you're ready.")
+
+
 POWERING_DOWN = False
 RESTARTING = False    # start a fresh JARVIS once this one has closed
 
 
-def restart():
+def restart(after_update=None):
     """Restart JARVIS by voice: like powering down, then he starts again."""
     global RESTARTING
-    if BACKGROUND:
+    if BACKGROUND and not after_update:
         tasks = " and ".join(sorted(BACKGROUND))
         if not confirm(f"I'm still {tasks}. Stop that and restart, sir?"):
             say("Very good, I'll carry on.")
             return "done"
     RESTARTING = True
-    message = "Restarting. Back in a moment, sir."
+    message = ("Updated to version %s. Restarting, sir." % after_update if after_update
+               else "Restarting. Back in a moment, sir.")
     print(f"\nJARVIS: {profile.personalize(message)}")
     say(message)
     logfile.log.info("Restarting by voice command")
@@ -1962,6 +2024,7 @@ def start_engines(ask_about_mic=True):
     telegram.start(events)   # messages from the phone, once set up (telegram.py)
     mobile.start(sys.modules[__name__])   # the phone app, if switched on (mobile.py)
     threading.Thread(target=_watch_for_quiet, name="fresh-session", daemon=True).start()
+    threading.Thread(target=check_for_update_quietly, name="update-check", daemon=True).start()
 
 
 def main():

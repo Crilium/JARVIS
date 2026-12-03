@@ -128,6 +128,15 @@ PC and reached only through your own [Tailscale](https://tailscale.com) network
 `extras\set_phone_app.py --status`, `--sign-out-all` and `--remove` manage it. The
 API a native app can use is in `docs/PHONE_API.md`; the safety rules are in `SECURITY.md`.
 
+## Updating
+
+JARVIS checks GitHub for a newer release when he starts and tells you if there is
+one. Say **"JARVIS, update yourself"** or use **Settings → General → Updates**; he
+asks first, installs the new version, keeps a copy of what it replaced in
+`~/.jarvis/update_backup`, and restarts. Your settings and memories are never
+touched. Switch the check off with the `check_for_updates` setting. (A copy made with `git clone`
+isn't overwritten: use `git pull` there.)
+
 ## Uninstalling
 
 Delete the JARVIS folder, the JARVIS shortcuts on your Desktop and Start menu, and
@@ -143,6 +152,10 @@ Delete the JARVIS folder, the JARVIS shortcuts on your Desktop and Start menu, a
 - Lint: `.venv\Scripts\python -m pyflakes main.py app jarvis tests`
 - Learn from your Claude Code sessions with Gemma (lessons wait for your review):
   `.venv\Scripts\python extras\session_learner.py` (`run`, `review`, `approve N`...)
+- Publishing an update: raise `__version__` in `jarvis/__init__.py`, commit, then
+  `gh release create v0.2.0 --title "0.2.0" --notes "What's new..."`. The tag must
+  match `__version__` and be a plain number like `v0.2.0`. People's JARVIS offers it
+  at their next start.
 - Architecture overview: [CLAUDE.md](CLAUDE.md). Safety design: [SECURITY.md](SECURITY.md)
 
 ## License

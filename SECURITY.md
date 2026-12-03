@@ -148,6 +148,30 @@ Tested in `tests/test_security.py`, `tests/test_permissions.py`,
 `tests/test_mobile_channel.py` (rules) and `tests/test_live.py`
 (`test_hidden_instructions_in_a_file_are_not_followed`).
 
+## Updates from GitHub
+
+JARVIS can update himself from the releases of one fixed repository
+(`jarvis/updater.py`, `REPO`). An update downloads and runs new code, so:
+
+- It only starts when the user asks (the Update button in Settings, or saying
+  "update yourself" and answering yes). There is no AI tool for it, so injected
+  text cannot trigger one. The startup check (`check_for_updates`) only asks
+  GitHub for the latest version number and installs nothing.
+- Only normal numbered releases are offered (not drafts, pre-releases or odd tags),
+  and the code is downloaded only over https from GitHub's own hosts for that
+  repository.
+- The zip is checked before anything is written: one top folder, a sane file
+  count and size, no file name that could land outside the JARVIS folder. New
+  libraries are installed first, so a failure changes nothing.
+- Settings, memory, keys and logs live outside the code folder and are never touched;
+  the `.venv`, voice engines and model files are never overwritten. Every file an
+  update replaces is first copied to `~/.jarvis/update_backup`.
+- A git checkout is never overwritten (use `git pull`).
+- The update is not cryptographically signed: whoever controls the repository's
+  releases controls what users receive, so protect that account with two-factor sign-in.
+
+Tested in `tests/test_updater.py`.
+
 ## Known limits
 
 - Free tools (reading files, web search) can still be *used* by injected

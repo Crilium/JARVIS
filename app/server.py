@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
-from jarvis import cloud, face, fishspeech, gemma, online_voice, profile, settings, voice
+from jarvis import cloud, face, fishspeech, gemma, online_voice, profile, settings, updater, voice
 from jarvis.log import log
 
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
@@ -225,6 +225,25 @@ class AppServer:
                 log.warning("Google sign-in failed: %s", error)
                 self.send("google", "failed")
         threading.Thread(target=sign_in, name="google-login", daemon=True).start()
+        return {"ok": True}
+
+    def api_update_check(self, _):
+        """Settings > Updates > Check now: is there a newer release on GitHub?"""
+        found = updater.check()
+        return {key: found[key] for key in ("current", "latest", "available", "why", "git")}
+
+    def api_update_install(self, _):
+        """The Install button (the click is the user's yes). Installs the release the
+        last check found, then restarts JARVIS the way "restart yourself" does."""
+        found = updater.last_check()
+        if not found.get("available"):
+            return {"error": "There's no update to install. Press Check now first."}
+        try:
+            updater.install(found["zip_url"], found["latest"])
+        except Exception as error:
+            log.exception("Update failed")
+            return {"error": f"The update didn't work and nothing was changed. {error}"}
+        self.core.typed.put("restart yourself")
         return {"ok": True}
 
     def api_settings(self, _):
