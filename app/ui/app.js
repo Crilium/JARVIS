@@ -503,6 +503,34 @@ $("save-key").addEventListener("click", async () => {
 });
 
 function nice(name) { return name.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()); }
+// A number setting: a slider that snaps to whole steps, plus a box showing the exact number
+// (type in it to set a value precisely). Both stay in step with each other.
+function numberControl(s) {
+  const step = s.step || (s.high - s.low) / 100;
+  const places = (String(step).split(".")[1] || "").length;
+  const snap = (v) => {
+    const n = Math.min(s.high, Math.max(s.low, Math.round((Number(v) - s.low) / step) * step + s.low));
+    return Number(n.toFixed(places));
+  };
+  const wrap = document.createElement("div");
+  wrap.className = "number-control";
+  const slider = Object.assign(document.createElement("input"), {
+    type: "range", min: s.low, max: s.high, step, value: snap(s.value) });
+  const box = Object.assign(document.createElement("input"), {
+    type: "number", min: s.low, max: s.high, step, value: snap(s.value).toFixed(places) });
+  const save = (v) => {
+    const n = snap(v);
+    slider.value = n;
+    box.value = n.toFixed(places);
+    api("set_setting", { name: s.name, value: String(n) });
+  };
+  slider.addEventListener("input", () => { box.value = Number(slider.value).toFixed(places); });
+  slider.addEventListener("change", () => save(slider.value));
+  box.addEventListener("change", () => save(box.value === "" ? s.value : box.value));
+  wrap.append(slider, box);
+  return wrap;
+}
+
 function settingRow(s) {
   const row = document.createElement("div");
   row.className = "setting";
@@ -518,10 +546,7 @@ function settingRow(s) {
     s.choices.forEach((c) => input.append(new Option(nice(c), c, false, c === s.value)));
     input.addEventListener("change", () => api("set_setting", { name: s.name, value: input.value }));
   } else if (s.kind === "number") {
-    input = Object.assign(document.createElement("input"), {
-      type: "range", min: s.low, max: s.high, step: (s.high - s.low) / 100, value: s.value });
-    input.title = s.value;
-    input.addEventListener("change", () => { input.title = input.value; api("set_setting", { name: s.name, value: input.value }); });
+    input = numberControl(s);
   } else {
     input = Object.assign(document.createElement("input"), { value: s.value ?? "" });
     input.addEventListener("change", () => api("set_setting", { name: s.name, value: input.value }));

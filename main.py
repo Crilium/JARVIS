@@ -977,7 +977,7 @@ settings.register(
     "background (with a short recap and his memories), which uses much less of the "
     "user's Claude plan than carrying a long one. 0 = never.",
     "number", lambda: FRESH_SESSION_MINUTES, _set_global("FRESH_SESSION_MINUTES"),
-    low=0, high=120)
+    low=0, high=120, step=1)
 settings.register(
     "skills",
     "Use Agent Skills: folders of extra instructions (each with a SKILL.md) in "
@@ -1018,7 +1018,7 @@ settings.register(
     "mentioned (how the interview went...), at quiet moments. 0 = never. 'Stop asking "
     "me things' -> 0.",
     "number", lambda: curiosity.PER_DAY, lambda v: setattr(curiosity, "PER_DAY", int(v)),
-    low=0, high=2)
+    low=0, high=2, step=1)
 settings.register(
     "curiosity_quiet_hours",
     "Hours when JARVIS never asks his own questions, as HH:MM-HH:MM (e.g. "
@@ -1094,7 +1094,7 @@ settings.register(
     "speaking_speed",
     "How fast JARVIS talks: 0.7 (slow) to 1.5 (fast); 1.0 is normal. 'Talk faster' "
     "= current + 0.1, 'slower' = current - 0.1.",
-    "number", lambda: voice.KOKORO_SPEED, _set_speed, low=0.7, high=1.5)
+    "number", lambda: voice.KOKORO_SPEED, _set_speed, low=0.7, high=1.5, step=0.05)
 settings.register(
     "deep_thinking",
     "Gemma (the local brain) thinks before answering: smarter but much slower replies.",
@@ -1106,12 +1106,12 @@ settings.register(
     "4). 'You keep cutting me off' / 'give me longer to finish' = current + 0.5; "
     "'you take too long to answer' = current - 0.5.",
     "number", lambda: voice.PAUSE_SECONDS, lambda v: setattr(voice, "PAUSE_SECONDS", v),
-    low=0, high=4)
+    low=0, high=4, step=0.5)
 settings.register(
     "follow_up_seconds",
     "Seconds JARVIS keeps listening after replying, so the user can continue without "
     "saying his name (0 = always require 'JARVIS').",
-    "number", lambda: FOLLOW_UP_SECONDS, _set_global("FOLLOW_UP_SECONDS"), low=0, high=30)
+    "number", lambda: FOLLOW_UP_SECONDS, _set_global("FOLLOW_UP_SECONDS"), low=0, high=30, step=1)
 settings.register(
     "real_mouse",
     "Whether JARVIS may borrow the user's REAL mouse and keyboard (for hover-only "
@@ -1130,7 +1130,7 @@ settings.register(
     "How strictly 'only my voice' matches (0.3 relaxed to 0.8 strict; default 0.55). "
     "Lower it if JARVIS ignores the user; raise it if he answers other people.",
     "number", lambda: voice.VOICE_MATCH, lambda v: setattr(voice, "VOICE_MATCH", v),
-    low=0.3, high=0.8)
+    low=0.3, high=0.8, step=0.05)
 settings.register(
     "proactive",
     "Let JARVIS speak up on his own: scheduled routines like the morning briefing and "
@@ -1140,13 +1140,13 @@ settings.register(
     "meeting_reminder_minutes",
     "How many minutes before a calendar event JARVIS reminds the user (0 = no reminders).",
     "number", lambda: routines.REMINDER_MINUTES,
-    lambda v: setattr(routines, "REMINDER_MINUTES", int(v)), low=0, high=60)
+    lambda v: setattr(routines, "REMINDER_MINUTES", int(v)), low=0, high=60, step=1)
 settings.register(
     "email_watch_minutes",
     "How often JARVIS checks for new emails and speaks up about important ones as they "
     "arrive (0 = off; the scheduled email checks still run).",
     "number", lambda: routines.EMAIL_WATCH_MINUTES,
-    lambda v: setattr(routines, "EMAIL_WATCH_MINUTES", int(v)), low=0, high=60)
+    lambda v: setattr(routines, "EMAIL_WATCH_MINUTES", int(v)), low=0, high=60, step=1)
 settings.register(
     "barge_in",
     "Let the user interrupt JARVIS while he's talking by saying 'JARVIS', 'stop', "
@@ -1191,7 +1191,7 @@ settings.register(
     "sound_volume",
     "How loud the app window's sound effects are: 0 (silent) to 1 (loudest). "
     "Doesn't change JARVIS's voice.",
-    "number", lambda: SOUND_VOLUME, _set_ui("SOUND_VOLUME"), low=0, high=1)
+    "number", lambda: SOUND_VOLUME, _set_ui("SOUND_VOLUME"), low=0, high=1, step=0.05)
 settings.register(
     "animations",
     "Small animations in the app window (messages sliding in, glowing status, "
