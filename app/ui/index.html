@@ -47,12 +47,13 @@
   <section id="setup" class="overlay hidden" aria-label="Setup">
     <div class="panel">
       <div class="setup-head"><span class="w-tab">Initial setup</span><span class="mono">J.A.R.V.I.S</span></div>
-      <ol class="dots"><li></li><li></li><li></li><li></li><li></li></ol>
+      <ol class="dots"></ol>
 
       <div class="step" data-step="0">
         <h1>Good day. I'm JARVIS.</h1>
-        <p>Let's get you set up. It takes about two minutes: who you are, which
-          microphone to use, and how I should think.</p>
+        <p>Let's get you set up. It takes a few minutes: who you are, which
+          microphone to use, how I should think, how careful to be, and a few
+          optional extras.</p>
         <div class="buttons"><button class="primary next">Let's begin</button></div>
       </div>
 
@@ -116,6 +117,120 @@
       </div>
 
       <div class="step" data-step="4">
+        <h1>How careful should I be?</h1>
+        <p>When should I ask before doing things on your PC (commands, file changes,
+          emails, calendar events)? Read-only things are never asked.</p>
+        <div class="choices">
+          <label class="card"><input type="radio" name="set-ask_permission" value="risky_only" data-setting="ask_permission">
+            <b>Only risky things (recommended)</b>
+            <span>Deleting, installing, sending, running programs. Small changes you clearly asked for just happen.</span></label>
+          <label class="card"><input type="radio" name="set-ask_permission" value="every_change" data-setting="ask_permission">
+            <b>Every change, all at once</b>
+            <span>I list everything I'll change first, and you approve the list once.</span></label>
+          <label class="card"><input type="radio" name="set-ask_permission" value="every_step" data-setting="ask_permission">
+            <b>Every step</b>
+            <span>The most careful: I ask before each change.</span></label>
+          <label class="card"><input type="radio" name="set-ask_permission" value="never" data-setting="ask_permission">
+            <b>Never ask</b>
+            <span>Fastest. I still ask after reading web pages or emails, and back files up before editing.</span></label>
+        </div>
+        <label>May I borrow your real mouse and keyboard? <span class="hint">(for video players and apps that ignore background control; I always put things back)</span>
+          <select data-setting="real_mouse">
+            <option value="ask">Ask me first each time</option><option value="on">Yes, whenever needed</option><option value="off">Never</option>
+          </select>
+        </label>
+        <div class="buttons"><button class="back">Back</button><button class="primary next">Next</button></div>
+      </div>
+
+      <div class="step" data-step="5">
+        <h1>Voice and sound</h1>
+        <label class="check" id="s-learn-row"><input type="checkbox" id="s-learn-voice">
+          Learn my voice once you've started, and only answer me (not other people or the TV)</label>
+        <p class="hint hidden" id="s-learn-missing">Learning your voice needs the speaker model, which isn't installed.</p>
+        <label class="check"><input type="checkbox" data-setting="voice_replies"> Speak replies out loud</label>
+        <label class="check"><input type="checkbox" data-setting="pause_media"> Pause music and videos while I talk, then carry on</label>
+        <label class="check"><input type="checkbox" data-setting="sound_effects"> Little sound effects in this window</label>
+        <label class="check"><input type="checkbox" data-setting="animations"> Animations in this window</label>
+        <label>My face
+          <select data-setting="face">
+            <option value="constellation">Constellation: my memories as stars</option><option value="orb">Orb</option>
+          </select>
+        </label>
+        <div class="buttons"><button class="back">Back</button><button class="primary next">Next</button></div>
+      </div>
+
+      <div class="step" data-step="6">
+        <h1>My voice</h1>
+        <p>What makes my voice? Kokoro always steps in if another choice can't speak.</p>
+        <div class="choices">
+          <label class="card"><input type="radio" name="set-voice_engine" value="kokoro" data-setting="voice_engine">
+            <b>Kokoro, on this PC (recommended)</b>
+            <span>A natural British voice. Free, private, works offline.</span></label>
+          <label class="card"><input type="radio" name="set-voice_engine" value="fish" data-setting="voice_engine">
+            <b>Fish Speech, on this PC</b>
+            <span>Copies any voice from a short recording. Free and private, but installed separately
+              (<a href="https://github.com/fishaudio/fish-speech" target="_blank" rel="noopener">github.com/fishaudio/fish-speech</a>)
+              and needs a graphics card with about 4.5&nbsp;GB free. Pick the voice recording later in
+              Settings, Voice. <em id="s-fish-local"></em></span>
+            <input data-setting="fish_speech_folder" placeholder="Fish Speech folder, e.g. C:\FishSpeech" spellcheck="false" aria-label="Fish Speech folder">
+          </label>
+          <label class="card"><input type="radio" name="set-voice_engine" value="fish_online" data-setting="voice_engine">
+            <b>Fish Audio, online</b>
+            <span>Thousands of voices, or your own clone, with no graphics card needed. Paid per use.
+              Get a key at <a href="https://fish.audio/app/developers/" target="_blank" rel="noopener">fish.audio</a>
+              (Developers, API key), and copy a voice's ID from its page (empty = their default voice).
+              <em id="s-fish-key-status"></em></span>
+            <input id="s-fish-key" type="password" placeholder="Fish Audio API key" autocomplete="off">
+            <input data-setting="fish_online_voice" placeholder="Voice ID (optional)" spellcheck="false" aria-label="Fish Audio voice ID">
+          </label>
+          <label class="card"><input type="radio" name="set-voice_engine" value="elevenlabs" data-setting="voice_engine">
+            <b>ElevenLabs, online</b>
+            <span>Very natural voices with no graphics card needed. Free tier, then paid.
+              Get a key at <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">elevenlabs.io</a>
+              (your profile, API keys). The voice ID starts as George, a British man.
+              <em id="s-eleven-key-status"></em></span>
+            <input id="s-eleven-key" type="password" placeholder="ElevenLabs API key" autocomplete="off">
+            <input data-setting="elevenlabs_voice" placeholder="Voice ID" spellcheck="false" aria-label="ElevenLabs voice ID">
+          </label>
+          <label class="card"><input type="radio" name="set-voice_engine" value="edge" data-setting="voice_engine">
+            <b>Microsoft, online</b>
+            <span>Free, no key needed, but less natural and needs the internet.</span></label>
+        </div>
+        <p class="hint">The online voices send what I say to that company. In private mode I use Kokoro instead.</p>
+        <p class="error" id="s-voice-error"></p>
+        <div class="buttons"><button class="back">Back</button><button class="primary next" data-check="voice">Next</button></div>
+      </div>
+
+      <div class="step" data-step="7">
+        <h1>Extras <span class="hint">(all optional)</span></h1>
+        <div class="group">
+          <h2>Memory</h2>
+          <label class="check"><input type="checkbox" data-setting="semantic_memory">
+            Search my memories by meaning, not just words ("my motor" finds the car)</label>
+          <div id="s-embed-box" class="hidden">
+            <button id="s-embed-download" type="button">Download nomic-embed-text (about 270&nbsp;MB)</button>
+            <div class="progress"><div id="s-embed-bar"></div></div>
+          </div>
+          <p class="hint" id="s-embed-status"></p>
+          <label class="check" id="s-auto-row"><input type="checkbox" data-setting="auto_remember">
+            Pick out facts to remember on my own after each chat (uses the local model)</label>
+        </div>
+        <div class="group">
+          <h2>Speaking up</h2>
+          <label class="check"><input type="checkbox" data-setting="proactive">
+            Speak up on my own: routines like a morning briefing, reminders and important emails</label>
+          <label class="check" id="s-advisor-row"><input type="checkbox" data-setting="claude_advisor">
+            On hard problems, ask a second, stronger Claude model for advice (uses a little more of your plan)</label>
+        </div>
+        <div class="group">
+          <h2>Gmail and Google Calendar</h2>
+          <p class="hint" id="s-google-status"></p>
+          <button id="s-google-login" type="button" class="hidden">Sign in with Google</button>
+        </div>
+        <div class="buttons"><button class="back">Back</button><button class="primary next">Next</button></div>
+      </div>
+
+      <div class="step" data-step="8">
         <h1>All set</h1>
         <label class="check"><input type="checkbox" id="s-interview" checked>
           Get to know me with a short interview once you've started</label>

@@ -9,6 +9,7 @@ the web. These notes describe how that power is kept in check.
 |---|---|
 | Claude API key | Windows Credential Manager (`JARVIS` / `anthropic-api-key`), never a file |
 | Google sign-in token | Windows Credential Manager (via `keyring`) |
+| Fish Audio and ElevenLabs API keys | Windows Credential Manager (`JARVIS` / `fish-audio-api-key`, `elevenlabs-api-key`), set in the setup wizard or Settings |
 | Telegram bot token and paired chat number | Windows Credential Manager (`JARVIS` / `telegram-bot-token`, `telegram-chat-id`), set only by `extras/set_telegram.py` |
 | Google OAuth client file, settings, memories | the user's data folder (`~/.jarvis`), outside the code folder and git |
 
@@ -24,6 +25,11 @@ Claude Code is started with `--setting-sources ""` and `--strict-mcp-config`, so
 the user's personal Claude Code settings, hooks and MCP servers are never loaded.
 In API-key mode it also gets its own config folder, so a saved Claude.ai login
 can't silently take over from the key.
+
+With `voice_engine` set to `fish_online` or `elevenlabs` (`jarvis/online_voice.py`),
+every sentence JARVIS speaks is sent to that company to be voiced. Nothing is sent
+in private mode (Kokoro speaks instead), and the keys never leave Credential Manager
+except in the request to their own service.
 
 With the setting `claude_advisor` on, it is also started with `--advisor opus`:
 Claude may send the current conversation to a second Claude model for advice.

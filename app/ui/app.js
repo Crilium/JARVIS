@@ -202,6 +202,8 @@ events.onmessage = (message) => {
     widgets.handle(value);
   } else if (type === "download") {
     showDownload(value);
+  } else if (type === "google") {
+    showGoogle(value);
   }
 };
 events.onerror = () => { endJob("Connection lost"); showStatus("Reconnecting..."); };
@@ -241,13 +243,19 @@ $("mic").classList.toggle("off", muted);
 if (state.needs_setup) openSetup();
 else if (state.status === "ready") showStatus(LABELS[state.face] || LABELS.idle);
 
+// One dot per step, so adding a step never needs counting by hand
+const LAST_STEP = document.querySelectorAll(".step").length - 1;
+$("setup").querySelector(".dots").replaceChildren(
+  ...Array.from({ length: LAST_STEP + 1 }, () => document.createElement("li")));
+
 function openSetup() {
   $("setup").classList.remove("hidden");
+  fillSetupSettings();
   $("s-claude-code").textContent = state.claude_code ? "Claude Code found." : "Claude Code isn't installed yet.";
   $("s-ollama").textContent = ollamaText();
   showStep(0);
 }
-function hideSetupWhenStarted() { if (!$("setup").classList.contains("hidden") && step === 4) $("setup").classList.add("hidden"); }
+function hideSetupWhenStarted() { if (!$("setup").classList.contains("hidden") && step === LAST_STEP) $("setup").classList.add("hidden"); }
 
 function showStep(n) {
   step = n;
@@ -256,7 +264,77 @@ function showStep(n) {
   clearTimeout(micPoll);
   if (n === 2) loadMics();
   if (n === 3) updateGemmaBox();
+  if (n >= 5 && n <= 7) loadExtras();
 }
+
+// The wizard's settings (marked data-setting) start at their current values and
+// are saved through the normal settings when setup finishes.
+async function fillSetupSettings() {
+  for (const s of await api("settings")) {
+    $("setup").querySelectorAll(`[data-setting="${s.name}"]`).forEach((input) => {
+      if (input.type === "checkbox") input.checked = !!s.value;
+      else if (input.type === "radio") input.checked = input.value === s.value;
+      else input.value = s.value;
+    });
+  }
+}
+function setupSettings() {
+  const chosen = {};
+  $("setup").querySelectorAll("[data-setting]").forEach((input) => {
+    if (input.type === "checkbox") chosen[input.dataset.setting] = input.checked ? "on" : "off";
+    else if (input.type !== "radio" || input.checked) chosen[input.dataset.setting] = input.value;
+  });
+  return chosen;
+}
+
+// What the voice and extras steps can offer on this PC
+let extras = null;
+async function loadExtras() {
+  extras = await api("setup_extras");
+  $("s-learn-voice").disabled = !extras.speaker_model;
+  if (!extras.speaker_model) $("s-learn-voice").checked = false;
+  $("s-learn-missing").classList.toggle("hidden", extras.speaker_model);
+  // Meaning search needs a small Ollama model
+  const embedReady = extras.local_models.some((n) => n.split(":")[0] === extras.embed_model);
+  $("s-embed-box").classList.toggle("hidden", embedReady || extras.ollama !== "running");
+  $("s-embed-status").textContent = embedReady ? `${extras.embed_model} is ready.`
+    : extras.ollama === "running" ? "It needs a small download through Ollama."
+    : "It needs Ollama (ollama.com). Without it I still search by words.";
+  // Remembering on my own needs the local model; the advisor needs Claude
+  $("s-auto-row").classList.toggle("hidden", extras.ollama !== "running");
+  $("s-advisor-row").classList.toggle("hidden", chosenBrain() === "gemma");
+  showGoogle(extras.google);
+  // The voice step: which keys are already saved, and whether Fish Speech is ready
+  const saved = (have) => have ? "A key is already saved; leave the box empty to keep it." : "";
+  $("s-fish-key-status").textContent = saved(extras.voice_keys.fish_online);
+  $("s-eleven-key-status").textContent = saved(extras.voice_keys.elevenlabs);
+  $("s-fish-local").textContent = extras.fish_local ? `Not ready yet: ${extras.fish_local}.` : "Ready.";
+}
+const chosenVoice = () => document.querySelector("input[name=set-voice_engine]:checked")?.value;
+// The online voices' keys, typed in the voice step (empty boxes keep a saved key)
+const voiceKeys = () => ({ fish_online: $("s-fish-key").value.trim(), elevenlabs: $("s-eleven-key").value.trim() });
+$("s-embed-download").addEventListener("click", async () => {
+  $("s-embed-download").disabled = true;
+  const result = await api("download_gemma", { model: extras.embed_model });
+  if (result.error) { $("s-embed-status").textContent = result.error; $("s-embed-download").disabled = false; }
+});
+function showGoogle(status) {
+  $("s-google-status").textContent = {
+    connected: "Connected: I can read your email and calendar, and I ask before sending or adding anything.",
+    ready: "Ready to connect: sign in once and I can read your email and calendar (I ask before sending or adding anything).",
+    signing_in: "Finish signing in in your browser...",
+    failed: "Signing in didn't work. You can try again, or skip it for now.",
+    needs_client: `To connect, create a Google "Desktop app" sign-in client with the Gmail and Calendar APIs ` +
+      `turned on (console.cloud.google.com), download its file as google_client.json into ` +
+      `${extras ? extras.data_dir : "your JARVIS data folder"}, then come back to this step. Or skip it for now.`,
+  }[status] || "";
+  $("s-google-login").classList.toggle("hidden", !["ready", "failed"].includes(status));
+}
+$("s-google-login").addEventListener("click", async () => {
+  showGoogle("signing_in");
+  const result = await api("google_login");
+  if (result.error) { $("s-google-status").textContent = result.error; $("s-google-login").classList.remove("hidden"); }
+});
 document.querySelectorAll(".step .next").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.check === "name" && !$("s-name").value.trim()) {
     $("s-name-error").textContent = "What should I call you? Your name, please."; return;
@@ -268,6 +346,12 @@ document.querySelectorAll(".step .next").forEach((b) => b.addEventListener("clic
       $("s-brain-error").textContent = "That doesn't look like a Claude API key (they start with sk-ant-)."; return;
     }
     $("s-brain-error").textContent = "";
+  }
+  if (b.dataset.check === "voice") {
+    const engine = chosenVoice();
+    const needsKey = engine in voiceKeys() && !voiceKeys()[engine] && !extras?.voice_keys[engine];
+    $("s-voice-error").textContent = needsKey ? "That voice needs its API key (or pick another voice)." : "";
+    if (needsKey) return;
   }
   showStep(step + 1);
 }));
@@ -325,7 +409,17 @@ $("s-gemma-download").addEventListener("click", async () => {
   const result = await api("download_gemma", { model: chosenModel() });
   if (result.error) { $("s-gemma-status").textContent = result.error; $("s-gemma-download").disabled = false; }
 });
-function showDownload({ status: text, done, total }) {
+function showDownload(value) {
+  if (extras && value.model === extras.embed_model) return showEmbedDownload(value);
+  showModelDownload(value);
+}
+function showEmbedDownload({ status: text, done, total }) {
+  $("s-embed-status").textContent = text;
+  if (total) $("s-embed-bar").style.width = `${Math.round((done / total) * 100)}%`;
+  if (text.startsWith("error")) $("s-embed-download").disabled = false;
+  if (text === "success") { $("s-embed-status").textContent = `${extras.embed_model} is ready.`; $("s-embed-box").classList.add("hidden"); }
+}
+function showModelDownload({ status: text, done, total }) {
   $("s-gemma-status").textContent = text;
   if (total) $("s-gemma-bar").style.width = `${Math.round((done / total) * 100)}%`;
   if (text.startsWith("error")) $("s-gemma-download").disabled = false;
@@ -342,7 +436,8 @@ $("s-finish").addEventListener("click", async () => {
     name, call_me: call === "__name" ? name : call, hints: $("s-hints").value,
     mic: document.querySelector("input[name=mic]:checked")?.value || "",
     brain: chosenBrain(), api_key: $("s-key").value.trim(), local_model: chosenModel(),
-    interview: $("s-interview").checked,
+    interview: $("s-interview").checked, learn_voice: $("s-learn-voice").checked,
+    settings: setupSettings(), voice_keys: voiceKeys(),
   });
   if (result.error) { $("s-finish-error").textContent = result.error; return; }
   $("s-finish").disabled = true;
@@ -361,7 +456,8 @@ const TABS = [
   ["Brain", ["brain", "claude_connection", "api_key", "claude_effort", "model_routing", "claude_advisor",
              "local_model", "deep_thinking", "fresh_session_minutes", "private_mode", "cloud_eyes"]],
   ["Voice", ["voice_replies", "pause_media", "voice_engine", "speaking_speed",
-             "fish_speech_folder", "fish_voice_sample", "fish_compile"]],
+             "fish_speech_folder", "fish_voice_sample", "fish_compile", "fish_online_voice",
+             "fish_online_model", "elevenlabs_voice", "elevenlabs_model"]],
   ["Listening", ["mic", "speech_hints", "pause_seconds", "follow_up_seconds", "barge_in",
                  "resume_after_interrupt", "only_my_voice", "voice_match"]],
   ["Permissions", ["ask_permission", "real_mouse"]],
@@ -432,7 +528,31 @@ function settingRow(s) {
   }
   row.querySelector(".control").append(input);
   if (s.name === "fish_voice_sample") row.append(voiceSampleBox(input));
+  if (s.name === "voice_engine") row.append(voiceKeyBox());
   return row;
+}
+
+// Under the voice choice: boxes for the online voices' API keys
+function voiceKeyBox() {
+  const box = document.createElement("div");
+  box.className = "voice-files";
+  for (const [engine, label] of [["fish_online", "Fish Audio"], ["elevenlabs", "ElevenLabs"]]) {
+    const line = document.createElement("div");
+    line.className = "row";
+    const input = Object.assign(document.createElement("input"), {
+      type: "password", placeholder: `${label} API key`, autocomplete: "off" });
+    const save = Object.assign(document.createElement("button"), { type: "button", textContent: "Save key" });
+    const status = Object.assign(document.createElement("span"), { className: "hint" });
+    save.addEventListener("click", async () => {
+      const result = await api("save_voice_key", { engine, key: input.value });
+      status.textContent = result.error || "Saved.";
+      status.classList.toggle("error", !!result.error);
+      if (!result.error) input.value = "";
+    });
+    line.append(input, save, status);
+    box.append(line);
+  }
+  return box;
 }
 
 // Under the voice sample: buttons to import the recording and its words

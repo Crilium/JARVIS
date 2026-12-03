@@ -8,7 +8,7 @@ import pytest
 
 import main
 from app.server import AppServer
-from jarvis import cloud, profile
+from jarvis import cloud, online_voice, profile, settings
 
 
 @pytest.fixture(scope="module")
@@ -88,6 +88,44 @@ def test_setup_saves_and_starts(server, monkeypatch):
     assert cloud.CONNECTION == "api_key" and saved == ["sk-ant-test-not-real"]
     assert server.started and main.INTERVIEW_AT_START
     main.INTERVIEW_AT_START = False
+
+
+def test_setup_saves_the_wizard_settings_only(server, monkeypatch):
+    """The wizard's own settings are saved; anything else it sends is refused."""
+    changed = []
+    monkeypatch.setattr(settings, "change_setting", lambda n, v: changed.append((n, v)))
+    monkeypatch.setattr(profile, "NAME", "")
+    status, result = call(server, "setup", {
+        "name": "Sam", "brain": "subscription", "learn_voice": True,
+        "settings": {"ask_permission": "every_step", "pause_media": "off",
+                     "phone_messages": "on", "private_mode": "on"}})
+    assert result == {"ok": True}
+    assert ("ask_permission", "every_step") in changed and ("pause_media", "off") in changed
+    assert not any(n in ("phone_messages", "private_mode") for n, _ in changed)
+    assert main.LEARN_VOICE_AT_START
+    main.LEARN_VOICE_AT_START = False
+
+
+def test_setup_saves_the_online_voice_key(server, monkeypatch):
+    """The voice step's key goes to Credential Manager; a bad key stops setup."""
+    keys = {}
+    monkeypatch.setattr(online_voice, "save_key", lambda e, k: keys.update({e: k}))
+    monkeypatch.setattr(settings, "change_setting", lambda n, v: None)
+    monkeypatch.setattr(profile, "NAME", "")
+    body = {"name": "Sam", "brain": "subscription", "settings": {"voice_engine": "elevenlabs"},
+            "voice_keys": {"elevenlabs": "bad key", "fish_online": ""}}
+    assert "doesn't look like" in call(server, "setup", body)[1]["error"]
+    body["voice_keys"]["elevenlabs"] = "sk_0123456789abcdef0123"
+    assert call(server, "setup", body)[1] == {"ok": True}
+    assert keys == {"elevenlabs": "sk_0123456789abcdef0123"}        # the empty one is skipped
+    assert "Unknown" in call(server, "save_voice_key", {"engine": "x", "key": "a" * 20})[1]["error"]
+
+
+def test_setup_extras_says_what_this_pc_offers(server):
+    extras = call(server, "setup_extras")[1]
+    assert extras["google"] in ("connected", "ready", "needs_client")
+    assert extras["embed_model"] and isinstance(extras["speaker_model"], bool)
+    assert set(extras["voice_keys"]) == {"fish_online", "elevenlabs"}
 
 
 def test_settings_are_listed_and_changed(server, monkeypatch):

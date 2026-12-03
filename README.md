@@ -38,7 +38,10 @@ on your Desktop and in the Start menu. Run it again any time to repair or update
 ## First start
 
 Double-click **JARVIS** on your Desktop. A short setup asks your name, your
-microphone and how he should connect to Claude:
+microphone, how he should connect to Claude, how careful he should be, voice and
+sound options, which voice speaks (Kokoro, Fish Speech, or the online Fish Audio,
+ElevenLabs or Microsoft voices), and optional extras (memory search by meaning, speaking up on his
+own, Gmail and Google Calendar). The connection choices:
 
 - **API key:** paste your key when asked. It's stored in Windows Credential Manager,
   never in a file. To change it later: `.venv\Scripts\python extras\set_api_key.py`
@@ -92,6 +95,15 @@ about 4.5 GB of free graphics memory; otherwise he speaks with Kokoro.
 2. Set `fish_voice_sample` to a clean 10 to 30 second `.wav`, with the exact words
    in a `.txt` file of the same name next to it.
 3. Set `voice_engine` to `fish`. Kokoro speaks while Fish loads.
+
+### Online voices (optional)
+
+No graphics card needed, but paid per use and what he says is sent to the company.
+Pick one in setup, or in Settings, Voice: set `voice_engine` to `fish_online`
+([Fish Audio](https://fish.audio), voice by `fish_online_voice` ID) or `elevenlabs`
+([ElevenLabs](https://elevenlabs.io), voice by `elevenlabs_voice` ID), and save its API
+key in the box under it (kept in Windows Credential Manager). Kokoro speaks if the
+service fails, and always in private mode.
 
 ### PhoneBox panel (optional)
 

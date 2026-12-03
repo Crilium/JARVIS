@@ -18,7 +18,7 @@ import threading
 import time
 
 from jarvis import (activity, agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance,
-                    learner, loop_guard, media, memory, permissions, profile, router, routines, settings,
+                    learner, loop_guard, media, memory, online_voice, permissions, profile, router, routines, settings,
                     skills, telegram, tools, voice, widgets)
 from jarvis import log as logfile
 from jarvis.log import log
@@ -1061,9 +1061,35 @@ settings.register(
     "voice_engine",
     "Which voice speaks: kokoro (built in, offline), fish (Fish Speech with the voice "
     "from fish_voice_sample; needs a graphics card with ~4.5 GB free, and Kokoro "
-    "speaks while it loads or if it can't run) or edge (Microsoft's online voice).",
+    "speaks while it loads or if it can't run), edge (Microsoft's free online voice), "
+    "fish_online (Fish Audio's paid online voices) or elevenlabs (ElevenLabs' paid "
+    "online voices). The online ones need their API key saved; Kokoro speaks if they "
+    "fail and in private mode.",
     "choice", lambda: voice.TTS_ENGINE, _set_voice_engine,
-    choices=["kokoro", "fish", "edge"])
+    choices=["kokoro", "fish", "edge", "fish_online", "elevenlabs"])
+settings.register(
+    "fish_online_voice",
+    "Fish Audio: the voice ID to speak with (from the voice's page on fish.audio; "
+    "empty = their default voice).",
+    "text", lambda: online_voice.FISH_VOICE,
+    lambda v: setattr(online_voice, "FISH_VOICE", v.strip()))
+settings.register(
+    "fish_online_model",
+    "Fish Audio: which of their speech models to use, e.g. s3-pro or s1.",
+    "text", lambda: online_voice.FISH_MODEL,
+    lambda v: setattr(online_voice, "FISH_MODEL", v.strip() or "s3-pro"))
+settings.register(
+    "elevenlabs_voice",
+    "ElevenLabs: the voice ID to speak with (from their voice library; the default "
+    "is George, a British man).",
+    "text", lambda: online_voice.ELEVEN_VOICE,
+    lambda v: setattr(online_voice, "ELEVEN_VOICE", v.strip() or "JBFqnCBsd6RMkjVDRZzb"))
+settings.register(
+    "elevenlabs_model",
+    "ElevenLabs: which model to use, e.g. eleven_flash_v2_5 (fastest) or "
+    "eleven_multilingual_v2 (richer, slower).",
+    "text", lambda: online_voice.ELEVEN_MODEL,
+    lambda v: setattr(online_voice, "ELEVEN_MODEL", v.strip() or "eleven_flash_v2_5"))
 settings.register(
     "speaking_speed",
     "How fast JARVIS talks: 0.7 (slow) to 1.5 (fast); 1.0 is normal. 'Talk faster' "
@@ -1717,6 +1743,7 @@ def first_run():
 
 
 INTERVIEW_AT_START = False   # set by first_run
+LEARN_VOICE_AT_START = False  # the app's setup asked to learn the user's voice
 
 
 SHOW_ORB = True   # setting show_orb

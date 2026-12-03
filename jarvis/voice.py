@@ -3,6 +3,7 @@ JARVIS voice module: speaking (text-to-speech) and listening (speech-to-text).
 
 Speaking:  "kokoro" = Kokoro, a natural British voice that runs on this PC (offline).
            "edge"   = Microsoft "Ryan" neural voice (natural, needs internet).
+           "fish_online" / "elevenlabs" = paid online voices (see online_voice.py).
            If Kokoro fails, JARVIS falls back: edge -> the built-in Windows voice.
 Listening: Vosk offline speech recognition through your microphone.
 """
@@ -21,7 +22,7 @@ import threading
 import time
 import winsound
 
-from . import face, fishspeech, media, profile
+from . import face, fishspeech, media, online_voice, profile
 from .log import log
 
 
@@ -35,8 +36,9 @@ def _warn(message):
 # ==========================================
 
 TTS_ENGINE = "kokoro"            # "kokoro" (natural, offline), "fish" (a cloned voice, see
-                                 # fishspeech.py; Kokoro covers until it's ready) or "edge"
-                                 # (Ryan, online)
+                                 # fishspeech.py; Kokoro covers until it's ready), "edge"
+                                 # (Ryan, online), or "fish_online" / "elevenlabs" (paid
+                                 # online voices; Kokoro covers if they fail)
 
 _HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the JARVIS folder
 
@@ -494,11 +496,12 @@ def _kill_tree(proc):
 
 _kokoro = _Kokoro()
 _fish = fishspeech.FishServer()
+ONLINE = tuple(online_voice.KEYRING_USERS)   # the paid online voices
 _kokoro_broken = False   # once Kokoro fails, stay on the backup so the voice doesn't flip
 
 
 def _use_kokoro():
-    return TTS_ENGINE in ("kokoro", "fish") and not _kokoro_broken
+    return TTS_ENGINE in ("kokoro", "fish", *ONLINE) and not _kokoro_broken
 
 
 def warm_up():
@@ -518,6 +521,11 @@ def warm_up():
 def _synthesize(text, emotion="neutral"):
     """Turn text into an audio file with the chosen voice. Returns the file path."""
     global _kokoro_broken
+    if TTS_ENGINE in ONLINE:
+        try:
+            return online_voice.synthesize(TTS_ENGINE, text)
+        except Exception as error:
+            log.info("Kokoro speaks this sentence: %s", error)
     if TTS_ENGINE == "fish" and _fish.ready.is_set():
         try:
             return _fish.synthesize(text)

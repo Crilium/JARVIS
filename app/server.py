@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
-from jarvis import cloud, face, gemma, profile, settings, voice
+from jarvis import cloud, face, fishspeech, gemma, online_voice, profile, settings, voice
 from jarvis.log import log
 
 UI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
@@ -37,6 +37,13 @@ def _model_name(text):
     return name if re.fullmatch(r"[A-Za-z0-9][\w.\-/]*(:[\w.\-]+)?", name) and len(name) <= 80 else ""
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css",
          ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon"}
+
+
+# The settings the setup wizard may change (anything else is refused there)
+SETUP_SETTINGS = {"ask_permission", "real_mouse", "voice_replies", "pause_media",
+                  "sound_effects", "animations", "face", "semantic_memory",
+                  "auto_remember", "proactive", "claude_advisor", "voice_engine",
+                  "fish_speech_folder", "fish_online_voice", "elevenlabs_voice"}
 
 
 class AppServer:
@@ -85,6 +92,9 @@ class AppServer:
                 self.set_status("starting")
                 self.core.start_engines(ask_about_mic=False)
                 self.set_status("ready")
+                if self.core.LEARN_VOICE_AT_START:   # chosen in setup: needs the mic, so now
+                    self.core.LEARN_VOICE_AT_START = False
+                    self.core.handle("learn my voice")
                 if self.core.INTERVIEW_AT_START:
                     self.core.interview()
                 self.core.listen_loop()
@@ -167,9 +177,54 @@ class AppServer:
                 return {"error": "That isn't an Ollama model name (e.g. gemma4:12b)."}
             gemma.set_model(model)
         self.core.INTERVIEW_AT_START = bool(body.get("interview"))
+        self.core.LEARN_VOICE_AT_START = bool(body.get("learn_voice"))
+        for engine, key in (body.get("voice_keys") or {}).items():
+            if str(key).strip():
+                result = self.api_save_voice_key({"engine": engine, "key": key})
+                if result.get("error"):
+                    return result
+        chosen = body.get("settings") or {}
+        if isinstance(chosen, dict):
+            for name, value in chosen.items():
+                if name in SETUP_SETTINGS:              # only what the wizard offers
+                    settings.change_setting(name, str(value))
         settings.save()
         log.info("Setup finished in the app window (brain: %s)", choice)
         self.start_jarvis()
+        return {"ok": True}
+
+    def api_setup_extras(self, _):
+        """What the wizard's voice and extras steps can offer on this PC."""
+        from jarvis import google_mcp, memory
+        ollama = self._ollama()
+        if google_mcp.is_set_up():
+            google = "connected"
+        elif os.path.exists(google_mcp.CLIENT_FILE):
+            google = "ready"
+        else:
+            google = "needs_client"
+        return {"speaker_model": os.path.isdir(voice.SPEAKER_MODEL),
+                "ollama": ollama["ollama"], "local_models": ollama.get("local_models", []),
+                "embed_model": memory.EMBED_MODEL, "google": google,
+                "data_dir": profile.DATA_DIR,
+                "voice_keys": {e: online_voice.has_key(e) for e in online_voice.KEYRING_USERS},
+                "fish_local": fishspeech.why_unavailable()}
+
+    def api_google_login(self, _):
+        """Sign in to Google for Gmail and Calendar: opens the browser, and the page
+        hears how it went as a "google" event."""
+        from jarvis import google_mcp
+        if not os.path.exists(google_mcp.CLIENT_FILE):
+            return {"error": "google_client.json isn't in the data folder yet."}
+
+        def sign_in():
+            try:
+                google_mcp.login()
+                self.send("google", "connected")
+            except Exception as error:
+                log.warning("Google sign-in failed: %s", error)
+                self.send("google", "failed")
+        threading.Thread(target=sign_in, name="google-login", daemon=True).start()
         return {"ok": True}
 
     def api_settings(self, _):
@@ -187,6 +242,17 @@ class AppServer:
         if not key.startswith("sk-ant-"):
             return {"error": "That doesn't look like a Claude API key (they start with sk-ant-)."}
         cloud.save_api_key(key)
+        return {"ok": True}
+
+    def api_save_voice_key(self, body):
+        """An online voice's API key (Fish Audio or ElevenLabs), kept in Windows
+        Credential Manager."""
+        engine, key = body.get("engine"), str(body.get("key", "")).strip()
+        if engine not in online_voice.KEYRING_USERS:
+            return {"error": "Unknown voice service."}
+        if len(key) < 16 or any(c.isspace() for c in key):
+            return {"error": f"That doesn't look like a {online_voice.NAMES[engine]} API key."}
+        online_voice.save_key(engine, key)
         return {"ok": True}
 
     def api_send(self, body):
@@ -321,7 +387,8 @@ class AppServer:
             return {"error": "That isn't an Ollama model name (e.g. gemma4:12b)."}
 
         def pull():
-            self.core.BACKGROUND.add("downloading Gemma")   # so closing asks first
+            busy = f"downloading {model}"
+            self.core.BACKGROUND.add(busy)                   # so closing asks first
             try:
                 with requests.post("http://localhost:11434/api/pull", stream=True,
                                    timeout=None, json={"model": model}) as r:
@@ -330,15 +397,18 @@ class AppServer:
                             step = json.loads(line)
                             if step.get("error"):         # e.g. no such model
                                 raise RuntimeError(step["error"])
-                            self.send("download", {"status": step.get("status", ""),
+                            self.send("download", {"model": model,
+                                                   "status": step.get("status", ""),
                                                    "done": step.get("completed", 0),
                                                    "total": step.get("total", 0)})
-                self.send("download", {"status": "success", "done": 1, "total": 1})
+                self.send("download", {"model": model, "status": "success", "done": 1,
+                                       "total": 1})
             except Exception as error:
-                log.warning("Gemma download failed: %s", error)
-                self.send("download", {"status": f"error: {error}", "done": 0, "total": 0})
+                log.warning("Downloading %s failed: %s", model, error)
+                self.send("download", {"model": model, "status": f"error: {error}",
+                                       "done": 0, "total": 0})
             finally:
-                self.core.BACKGROUND.discard("downloading Gemma")
+                self.core.BACKGROUND.discard(busy)
         threading.Thread(target=pull, name="gemma-download", daemon=True).start()
         return {"ok": True}
 
