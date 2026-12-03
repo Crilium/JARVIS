@@ -3,7 +3,8 @@
 A voice assistant for Windows. Say "Jarvis" and talk to him: he answers out loud,
 remembers what you tell him, and can act on your PC (open apps, control music and
 volume, set timers, read the screen, work with files, email and calendar), asking
-before anything risky.
+before anything risky. His window is a HUD with widgets he opens and closes when you
+ask, and he can show real apps like Chrome or Discord inside them.
 
 His thinking is done by Claude (through Claude Code). Gemma, running on your own PC,
 is an optional offline backup.
@@ -19,6 +20,8 @@ is an optional offline backup.
   - a **Claude API key** (pay per use, from [console.anthropic.com](https://console.anthropic.com); set a monthly spend limit there), or
   - a **Claude subscription** with Claude Code signed in on this PC
 - Optional: [Ollama](https://ollama.com) for the offline Gemma brain and private mode
+  (with `nomic-embed-text` pulled, his memory search also understands meaning, not
+  just words)
 
 ## Installing
 
@@ -50,12 +53,31 @@ to the front.
 
 ## Using him
 
-- **Stop:** close the window, or say "Jarvis, power down".
+- **Stop:** close the window, or say "Jarvis, power down". "Jarvis, restart yourself" starts
+  him fresh.
+- **Widgets:** ask for them ("show the clock", "open my notes", "show system stats",
+  "close all widgets") or use the dock at the bottom of the window. There are clock,
+  system, timers, media, notes and conversation widgets, and he can make his own
+  panels ("put a shopping list on screen"). Drag them by their title, resize from
+  the corner; they remember where you left them.
+- **Apps in widgets:** "Jarvis, put Chrome in a widget" shows the real app inside a
+  frame in his window (Chrome, Discord, SolidCraft...). Closing the widget gives the
+  app its own window back; the app stays open. His face moves to the corner while
+  an app is shown.
+- **What he's doing:** each step of a request shows in the window as he works, and
+  permission questions have Yes/No buttons (saying yes or no works too).
 - **Settings:** the gear button, or just ask ("Jarvis, turn curiosity down",
   "talk a bit faster", "I have something private, don't use Claude").
 - **Safety:** he asks before running commands, changing or deleting files, sending
-  email, adding calendar events, or clicking buttons like send or buy. Details in
-  [SECURITY.md](SECURITY.md).
+  email, adding calendar events, or clicking buttons like send or buy. The
+  `ask_permission` setting chooses how often he asks: `every_step`, `every_change`,
+  `risky_only` (default) or `never`. Details in [SECURITY.md](SECURITY.md).
+- **Music:** he pauses music and videos while he talks and carries them on after
+  (setting `pause_media`).
+- **Only your voice:** say "learn my voice", then turn on `only_my_voice` so he
+  ignores other people and the TV.
+- **Look and sound:** `face`, `animations`, `sound_effects` and `sound_volume` in
+  Settings.
 - **Your data** (settings, memories, Google sign-in) lives in `%USERPROFILE%\.jarvis`,
   not in the JARVIS folder. Logs are in `%USERPROFILE%\.jarvis\logs\jarvis.log`.
 
@@ -71,6 +93,12 @@ about 4.5 GB of free graphics memory; otherwise he speaks with Kokoro.
    in a `.txt` file of the same name next to it.
 3. Set `voice_engine` to `fish`. Kokoro speaks while Fish loads.
 
+### PhoneBox panel (optional)
+
+If you run the PhoneBox agent on this PC, JARVIS shows his state and replies on it,
+and with a local MQTT broker (Mosquitto, port 1883) plus `pip install paho-mqtt` its
+buttons can control him. Without them he works the same.
+
 ## Uninstalling
 
 Delete the JARVIS folder, the JARVIS shortcuts on your Desktop and Start menu, and
@@ -84,6 +112,8 @@ Delete the JARVIS folder, the JARVIS shortcuts on your Desktop and Start menu, a
 - Tests: `.venv\Scripts\python -m pytest` (add `--live` for the ones that use real
   Claude, Gemma and audio; they use a little of your Claude plan)
 - Lint: `.venv\Scripts\python -m pyflakes main.py app jarvis tests`
+- Learn from your Claude Code sessions with Gemma (lessons wait for your review):
+  `.venv\Scripts\python extras\session_learner.py` (`run`, `review`, `approve N`...)
 - Architecture overview: [CLAUDE.md](CLAUDE.md). Safety design: [SECURITY.md](SECURITY.md)
 
 ## License
