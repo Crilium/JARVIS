@@ -138,10 +138,10 @@ def test_tokens_are_counted_from_claude_codes_stream():
                   {"input_tokens": 3, "cache_creation_input_tokens": 200,
                    "cache_read_input_tokens": 21000}):     # two steps of one request
         brain.events.put(("event", {"type": "stream_event", "event": {
-            "type": "message_start", "message": {"model": "m", "usage": usage}}}))
+            "type": "message_start", "message": {"model": "m", "usage": usage}}}, brain.proc))
         brain.events.put(("event", {"type": "stream_event", "event": {
-            "type": "message_delta", "delta": {}, "usage": {"output_tokens": 40}}}))
-    brain.events.put(("event", {"type": "result"}))
+            "type": "message_delta", "delta": {}, "usage": {"output_tokens": 40}}}, brain.proc))
+    brain.events.put(("event", {"type": "result"}, brain.proc))
     list(brain.ask("hi"))
     assert brain.usage == {"calls": 2, "fresh": 8, "cache_write": 1200,
                            "cache_read": 41000, "output": 80}

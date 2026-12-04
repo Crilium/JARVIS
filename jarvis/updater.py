@@ -148,6 +148,14 @@ def _files_in(zip_bytes):
     return archive, files
 
 
+def _same_text(a, b):
+    """True if two files hold the same text, ignoring Windows vs. Unix line endings
+    (a Windows copy of requirements.txt would otherwise always look 'changed')."""
+    def clean(data):
+        return hashlib.sha256(data.replace(b"\r\n", b"\n")).digest()
+    return clean(a) == clean(b)
+
+
 def _install_requirements(archive, files):
     """If the new version needs different libraries, install them BEFORE touching
     any code, so a failure leaves JARVIS exactly as he was."""
@@ -156,8 +164,7 @@ def _install_requirements(archive, files):
         return
     wanted = archive.read(new)
     path = os.path.join(CODE_DIR, "requirements.txt")
-    if os.path.exists(path) and hashlib.sha256(open(path, "rb").read()).digest() \
-            == hashlib.sha256(wanted).digest():
+    if os.path.exists(path) and _same_text(open(path, "rb").read(), wanted):
         return                                    # same libraries as now
     with tempfile.TemporaryDirectory() as folder:
         needs = os.path.join(folder, "requirements.txt")
