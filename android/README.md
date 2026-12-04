@@ -23,6 +23,21 @@ Needs the Android SDK, or just let GitHub do it: `.github/workflows/android.yml`
 gradle -p android assembleDebug
 ```
 
+## Signing and releasing
+
+A signed app can update over the previous one; the test builds can't promise that. Do this once:
+
+1. **Make a key** (on your PC, needs Java; keep the file and passwords safe, and **back them up**: if you lose the key, everyone has to uninstall before updating):
+   ```bash
+   keytool -genkeypair -v -keystore jarvis-release.jks -alias jarvis -keyalg RSA -keysize 4096 -validity 10000
+   ```
+2. **Give GitHub the key** as four repository secrets (Settings, Secrets and variables, Actions):
+   - `ANDROID_KEYSTORE_BASE64`: the file, as text. In PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("jarvis-release.jks")) | Set-Clipboard`
+   - `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`jarvis` above), `ANDROID_KEY_PASSWORD`
+3. **Release:** raise `versionCode` and `versionName` in `android/app/build.gradle.kts`, merge, then push a tag that matches, e.g. `android-v0.1.1`. `.github/workflows/android-release.yml` builds the signed `.apk` and attaches it (plus a checksum) to a GitHub pre-release.
+
+The release is a *pre-release* on purpose: JARVIS's own updater looks at the latest normal release, and an Android one would confuse it. Never commit the `.jks` file (it's in `.gitignore`).
+
 ## Status: not yet compiled or run
 
 Written without an Android SDK, so the first CI build may need small fixes. After it builds, test on a real phone: sign-in, a reply while the app is closed, the Yes/No buttons, and a reboot.
