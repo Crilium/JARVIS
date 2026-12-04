@@ -74,6 +74,7 @@ HIDDEN_JARVIS_TOOLS = {"web_search"}   # Claude has real web search
 WORK_FOLDER = os.path.expanduser("~")   # where Claude starts (your user folder)
 EFFORT = "low"            # "low" = quickest spoken replies; "medium"/"high" think more
 REQUEST_TIME_LIMIT = 600  # seconds one request may take before JARVIS gives up
+HEARTBEAT = 1.0           # while waiting, how often (seconds) to let the caller speak up
 
 AGENT_NOTE = """
 
@@ -525,14 +526,22 @@ class AgentBrain:
                 self.interrupt()
 
     def _answer(self):
-        """The events of the current request, until Claude's final result."""
+        """The events of the current request, until Claude's final result. While
+        Claude is quiet, ("idle",) is yielded about once a second so the caller can
+        give a spoken progress update."""
+        waited = 0.0                               # seconds since the last event
         while True:
             try:
-                item = self.events.get(timeout=REQUEST_TIME_LIMIT)
+                item = self.events.get(timeout=min(HEARTBEAT, REQUEST_TIME_LIMIT))
             except queue.Empty:
-                self.restart()
-                self.turn_over = True              # a new session: nothing left over
-                raise AgentError("Claude took too long, so I stopped that request.")
+                waited += min(HEARTBEAT, REQUEST_TIME_LIMIT)
+                if waited >= REQUEST_TIME_LIMIT:
+                    self.restart()
+                    self.turn_over = True          # a new session: nothing left over
+                    raise AgentError("Claude took too long, so I stopped that request.")
+                yield ("idle",)
+                continue
+            waited = 0.0
             kind = item[0]
             if kind == "tool":
                 yield item

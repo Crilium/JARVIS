@@ -18,7 +18,8 @@ import threading
 import time
 
 from jarvis import (activity, agent, cloud, curiosity, desktop, face, fishspeech, gemma, instance,
-                    learner, loop_guard, media, memory, mobile, online_voice, permissions, profile, router, routines, settings,
+                    learner, loop_guard, media, memory, mobile, online_voice, permissions, profile,
+                    progress as progress_updates, router, routines, settings,
                     skills, telegram, updater, tools, voice, widgets)
 from jarvis import log as logfile
 from jarvis.log import log
@@ -43,6 +44,19 @@ SPEAK_REPLIES = True
 # After JARVIS answers, keep listening this many seconds for a follow-up
 # without needing to say "JARVIS" again. Set 0 to always require his name.
 FOLLOW_UP_SECONDS = 6
+
+# When his reply ends with a question for you ("Which one, sir?"), he waits
+# longer for the answer, since you may need a moment to think. Set 0 to use
+# the normal follow-up time for questions too.
+QUESTION_FOLLOW_UP_SECONDS = 15
+
+
+def follow_up_wait():
+    """How many seconds to listen for a follow-up: longer if he just asked a question."""
+    if FOLLOW_UP_SECONDS > 0 and QUESTION_FOLLOW_UP_SECONDS > FOLLOW_UP_SECONDS \
+            and LAST_REPLY.rstrip(' "\')').endswith("?"):
+        return QUESTION_FOLLOW_UP_SECONDS
+    return FOLLOW_UP_SECONDS
 
 # When you cut in while JARVIS is talking, he pauses and listens. Say something
 # and he deals with it, then carries on from where he was instead of starting
@@ -533,6 +547,11 @@ def _ask_claude(user_input, note="", full_model=False):
     exposure = Exposure.for_request()    # outside/private content read so far
     loops = loop_guard.LoopGuard()       # stops the same call repeating endlessly
     acted = False                        # Claude did something (used a tool)
+    # Spoken "heard you" and progress lines during long jobs (jarvis/progress.py);
+    # not for routines, the interview, or things that may not be meant for him.
+    progress = progress_updates.Progress(
+        time.time(), enabled=progress_updates.ENABLED and speaking()
+        and not full_model and MAYBE_NOT_FOR_YOU not in note)
     answers = brain.ask(note + with_reminders(user_input, claude_mind))
     failed = True                        # until Claude has finished answering
     job = begin_activity()               # shown live in the window
@@ -542,12 +561,21 @@ def _ask_claude(user_input, note="", full_model=False):
                 brain.interrupt()        # the user cut in: stop thinking and acting too
             if item[0] == "text":
                 reply.add(item[1])
+                progress.spoke(time.time())     # he's talking: the wait starts over
+            elif item[0] == "idle":
+                line = progress.due(time.time())
+                if line and not reply.interrupted:
+                    reply.pause()               # finish any sentence before speaking up
+                    print(f"\nJARVIS: {line}\n")
+                    say(line)
+                    progress.spoke(time.time())
             elif item[0] == "call":
                 job.call(*item[1:])
             elif item[0] == "result":
                 job.result(*item[1:])
             elif item[0] == "step":
                 exposure.saw(item[1])    # Claude is using a tool (its own or ours)
+                progress.step(item[1])
                 face.tool(item[1])
                 acted = True
             elif item[0] == "tool":
@@ -574,6 +602,7 @@ def _ask_claude(user_input, note="", full_model=False):
                     answer.put(refusal or run_action(name, args))
                     exposure.saw(name)
                     exposure.remembered |= name == "remember"
+                progress.spoke(time.time())      # an action or question just happened
         failed = False
     finally:
         answers.close()                  # if something went wrong, Claude is stopped too
@@ -1137,6 +1166,12 @@ settings.register(
     "Let Claude look at the screen for hard reading (text, errors, code). OFF = only "
     "the local model looks at screenshots.",
     "bool", lambda: tools.CLOUD_EYES, lambda v: setattr(tools, "CLOUD_EYES", v))
+settings.register(
+    "progress_updates",
+    "While a long job runs, say a short 'on it' to confirm he heard the request, then "
+    "a brief spoken update every so often (what he's doing). OFF = silent until done.",
+    "bool", lambda: progress_updates.ENABLED,
+    lambda v: setattr(progress_updates, "ENABLED", v))
 settings.register(
     "voice_replies",
     "Speak replies out loud. OFF = text only on screen (he can still hear the user).",
@@ -2102,10 +2137,11 @@ def listen_loop():
             # Follow-up window: keep talking without saying his name again. You
             # might be talking to someone else now, so the brain judges that.
             while FOLLOW_UP_SECONDS > 0 and typed.empty():
-                print(f"[Listening for a follow-up for {FOLLOW_UP_SECONDS}s...]")
+                wait = follow_up_wait()
+                print(f"[Listening for a follow-up for {wait}s...]")
                 face.state("listening")
                 # A request from the phone (or a reminder) doesn't wait out the window
-                text = voice.listen(timeout=FOLLOW_UP_SECONDS, show=False,
+                text = voice.listen(timeout=wait, show=False,
                                     give_up=lambda: not events.empty())
                 if not text:
                     break
