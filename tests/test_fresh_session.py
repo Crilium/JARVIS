@@ -121,27 +121,43 @@ def test_no_recap_kept_in_private_mode_or_when_old(monkeypatch, tmp_path):
     assert main._recap == ""
 
 
-def test_tokens_are_counted_from_claude_codes_stream():
+def test_tokens_are_counted_from_claude_codes_stream(monkeypatch):
+    import json
+
     from jarvis import agent
+    monkeypatch.setattr(agent, "REQUEST_TIME_LIMIT", 2)    # fail fast, never hang
+    monkeypatch.setattr(agent.AgentBrain, "restart", lambda self: None)
 
     class Proc:
-        stdin = type("In", (), {"write": staticmethod(lambda text: None),
-                                "flush": staticmethod(lambda: None)})
+        """Stands in for Claude Code: when it is sent the request, it answers with
+        two steps of one request (events from before the request would be thrown
+        away as leftovers, so they must arrive after it)."""
+        def __init__(self, brain):
+            self.brain, self.stdin = brain, self
+
+        def write(self, line):
+            if json.loads(line)["type"] != "user":
+                return
+            for usage in ({"input_tokens": 5, "cache_creation_input_tokens": 1000,
+                           "cache_read_input_tokens": 20000},
+                          {"input_tokens": 3, "cache_creation_input_tokens": 200,
+                           "cache_read_input_tokens": 21000}):
+                self.brain.events.put(("event", {"type": "stream_event", "event": {
+                    "type": "message_start", "message": {"model": "m", "usage": usage}}},
+                    self))
+                self.brain.events.put(("event", {"type": "stream_event", "event": {
+                    "type": "message_delta", "delta": {}, "usage": {"output_tokens": 40}}},
+                    self))
+            self.brain.events.put(("event", {"type": "result"}, self))
+
+        def flush(self):
+            pass
 
         def poll(self):
             return None
 
     brain = agent.AgentBrain("prompt")
-    brain.proc = Proc()
-    for usage in ({"input_tokens": 5, "cache_creation_input_tokens": 1000,
-                   "cache_read_input_tokens": 20000},
-                  {"input_tokens": 3, "cache_creation_input_tokens": 200,
-                   "cache_read_input_tokens": 21000}):     # two steps of one request
-        brain.events.put(("event", {"type": "stream_event", "event": {
-            "type": "message_start", "message": {"model": "m", "usage": usage}}}, brain.proc))
-        brain.events.put(("event", {"type": "stream_event", "event": {
-            "type": "message_delta", "delta": {}, "usage": {"output_tokens": 40}}}, brain.proc))
-    brain.events.put(("event", {"type": "result"}, brain.proc))
+    brain.proc = Proc(brain)
     list(brain.ask("hi"))
     assert brain.usage == {"calls": 2, "fresh": 8, "cache_write": 1200,
                            "cache_read": 41000, "output": 80}
