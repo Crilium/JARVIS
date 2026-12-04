@@ -10,8 +10,8 @@ android {
         applicationId = "app.crilium.jarvis"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.1"
     }
     // Release signing: the key lives only in GitHub's secrets (see android/README.md).
     // Without those settings, a release build is simply left unsigned.
