@@ -15,6 +15,7 @@ let token = stored(TOKEN_KEY);
 let speakerOn = stored(SPEAKER_KEY) !== "off";
 let lastEvent = 0, live = false, streamRun = 0, activeReader = null;
 let currentQuestion = null;
+let liveBubble = null;               // the reply JARVIS is still writing
 
 // ---------------------------------------------------------------- talking to the PC
 
@@ -89,10 +90,30 @@ function addMessage(kind, text, replyId) {
   if (nearBottom || kind === "user") box.scrollTop = box.scrollHeight;
 }
 
+// The reply as it is being written: one bubble that grows, then is replaced by the finished reply
+function showLive(text) {
+  if (!text) { dropLive(); return; }
+  const box = $("messages");
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  if (!liveBubble) {
+    liveBubble = document.createElement("div");
+    liveBubble.className = "msg jarvis live";
+    box.appendChild(liveBubble);
+  }
+  liveBubble.textContent = text;
+  if (nearBottom) box.scrollTop = box.scrollHeight;
+}
+
+function dropLive() {
+  if (liveBubble) { liveBubble.remove(); liveBubble = null; }
+}
+
 function handle(event) {
   switch (event.type) {
     case "user": addMessage("user", event.text); break;
+    case "partial": showLive(event.text); break;
     case "reply":
+      dropLive();
       addMessage("jarvis", event.text, event.id);
       if (live && speakerOn) speak(event.id, event.text, false);
       break;
@@ -185,22 +206,44 @@ $("answer-form").addEventListener("submit", event => {
 
 const player = new Audio();
 let speaking = Promise.resolve();
+let speechRun = 0;                  // changes when speech is stopped, so a reply being read stops too
 
 function speak(replyId, text, force) {
   // One reply at a time, in order
-  speaking = speaking.then(() => playReply(replyId, text, force)).catch(() => {});
+  const run = speechRun;           // stopping speech cancels replies already queued
+  speaking = speaking.then(() => playReply(replyId, text, run)).catch(() => {});
 }
 
-async function playReply(replyId, text) {
+// One spoken piece of a reply, from the PC (it says how many pieces there are)
+async function fetchPiece(replyId, number) {
+  const response = await api("speech/" + replyId + "?part=" + number);
+  if (!response.ok) throw new Error("no voice");
+  return { blob: await response.blob(), total: +response.headers.get("X-Speech-Parts") || 1 };
+}
+
+function playBlob(blob) {
+  player.src = URL.createObjectURL(blob);
+  return player.play().then(() => new Promise(resolve => {
+    player.onended = player.onerror = player.onpause = resolve;
+  }));
+}
+
+// The voice starts with the first sentence or two; the PC makes the rest, and the next
+// piece is already on its way while this one plays.
+async function playReply(replyId, text, run) {
   try {
-    const response = await api("speech/" + replyId);
-    if (!response.ok) throw new Error("no voice");
-    player.src = URL.createObjectURL(await response.blob());
-    await player.play();
-    await new Promise(resolve => { player.onended = player.onerror = player.onpause = resolve; });
+    let piece = fetchPiece(replyId, 0), total = 1;
+    piece.catch(() => {});
+    for (let number = 0; number < total && run === speechRun; number++) {
+      const got = await piece;
+      total = got.total;
+      if (number + 1 < total) { piece = fetchPiece(replyId, number + 1); piece.catch(() => {}); }
+      if (run !== speechRun) return;
+      await playBlob(got.blob);
+    }
   } catch (e) {
     // The PC's voice isn't available (or the browser blocked it): use the phone's own
-    if ("speechSynthesis" in window) {
+    if (run === speechRun && "speechSynthesis" in window) {
       await new Promise(resolve => {
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.onend = utterance.onerror = resolve;
@@ -211,6 +254,7 @@ async function playReply(replyId, text) {
 }
 
 function stopSpeaking() {
+  speechRun++;
   player.pause();
   if ("speechSynthesis" in window) speechSynthesis.cancel();
 }
