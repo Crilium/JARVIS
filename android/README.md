@@ -13,6 +13,8 @@ No server changes were needed: it uses the existing API in `docs/PHONE_API.md`.
 2. The page loads and you sign in on the page as usual. The app copies the page's sign-in token so the service can use it (stored in the app's private storage).
 3. If the token stops working (30 days, or you revoked it), the service stops and a notification asks you to sign in again.
 
+To point the app at a different PC later, use the three-dot menu at the top, **Change address / scan QR**.
+
 ## Build
 
 Needs the Android SDK, or just let GitHub do it: `.github/workflows/android.yml` builds a debug APK on every change under `android/` and attaches it to the run.

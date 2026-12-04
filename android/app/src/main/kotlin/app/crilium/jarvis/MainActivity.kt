@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.view.Menu
+import android.view.MenuItem
 import android.provider.Settings
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
@@ -70,40 +72,59 @@ class MainActivity : Activity() {
         requestPermissions(wanted.toTypedArray(), 1)
     }
 
-    private fun askForAddress() {
+    /** [changing] is true when the person chose this from the menu, so they may cancel. */
+    private fun askForAddress(changing: Boolean = false) {
         val box = EditText(this).apply { hint = "https://your-pc.your-tailnet.ts.net" }
         AlertDialog.Builder(this)
             .setTitle("Your JARVIS address")
             .setMessage("The https:// address from JARVIS's phone setup (extras/set_phone_app.py).")
             .setView(box)
-            .setCancelable(false)
-            .setPositiveButton("Connect") { _, _ -> useAddress(box.text.toString()) }
-            .setNeutralButton("Scan QR") { _, _ -> scanAddress() }
+            .setCancelable(changing)
+            .setPositiveButton("Connect") { _, _ -> useAddress(box.text.toString(), changing) }
+            .setNeutralButton("Scan QR") { _, _ -> scanAddress(changing) }
+            .apply { if (changing) setNegativeButton("Cancel", null) }
             .show()
     }
 
-    private fun useAddress(text: String) {
+    private fun useAddress(text: String, changing: Boolean) {
         val address = text.trim()
         if (address.startsWith("https://")) {
+            if (changing) {
+                // A different PC means a new sign-in and a fresh message history
+                stopService(Intent(this, WatchService::class.java))
+                Store.setToken(this, "")
+                Store.setLastId(this, 0)
+            }
             Store.setAddress(this, address)
             web.loadUrl(Store.address(this))
         } else {
             Toast.makeText(this, "That isn't a JARVIS address (it should start with https://)",
                 Toast.LENGTH_LONG).show()
-            askForAddress()
+            askForAddress(changing)
         }
     }
 
+    // The three-dot menu at the top: change which PC the app talks to
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, 1, 0, "Change address / scan QR")
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == 1) { askForAddress(changing = true); return true }
+        return super.onOptionsItemSelected(item)
+    }
+
     /** Point the camera at the QR code that extras/set_phone_app.py shows on the PC. */
-    private fun scanAddress() {
+    private fun scanAddress(changing: Boolean) {
         val options = GmsBarcodeScannerOptions.Builder()
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
         GmsBarcodeScanning.getClient(this, options).startScan()
-            .addOnSuccessListener { useAddress(it.rawValue ?: "") }
-            .addOnCanceledListener { askForAddress() }
+            .addOnSuccessListener { useAddress(it.rawValue ?: "", changing) }
+            .addOnCanceledListener { askForAddress(changing) }
             .addOnFailureListener {
                 Toast.makeText(this, "Couldn't scan. Type the address instead.", Toast.LENGTH_LONG).show()
-                askForAddress()
+                askForAddress(changing)
             }
     }
 
