@@ -16,6 +16,10 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
+import android.widget.Toast
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 /**
  * The window: it simply shows the JARVIS phone web page. The page does the
@@ -73,14 +77,34 @@ class MainActivity : Activity() {
             .setMessage("The https:// address from JARVIS's phone setup (extras/set_phone_app.py).")
             .setView(box)
             .setCancelable(false)
-            .setPositiveButton("Connect") { _, _ ->
-                val text = box.text.toString().trim()
-                if (text.startsWith("https://")) {
-                    Store.setAddress(this, text)
-                    web.loadUrl(Store.address(this))
-                } else askForAddress()
-            }
+            .setPositiveButton("Connect") { _, _ -> useAddress(box.text.toString()) }
+            .setNeutralButton("Scan QR") { _, _ -> scanAddress() }
             .show()
+    }
+
+    private fun useAddress(text: String) {
+        val address = text.trim()
+        if (address.startsWith("https://")) {
+            Store.setAddress(this, address)
+            web.loadUrl(Store.address(this))
+        } else {
+            Toast.makeText(this, "That isn't a JARVIS address (it should start with https://)",
+                Toast.LENGTH_LONG).show()
+            askForAddress()
+        }
+    }
+
+    /** Point the camera at the QR code that extras/set_phone_app.py shows on the PC. */
+    private fun scanAddress() {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+        GmsBarcodeScanning.getClient(this, options).startScan()
+            .addOnSuccessListener { useAddress(it.rawValue ?: "") }
+            .addOnCanceledListener { askForAddress() }
+            .addOnFailureListener {
+                Toast.makeText(this, "Couldn't scan. Type the address instead.", Toast.LENGTH_LONG).show()
+                askForAddress()
+            }
     }
 
     /** Copy the page's sign-in token so the background service can use it too. */

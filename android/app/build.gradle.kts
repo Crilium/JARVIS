@@ -19,4 +19,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 }
-// No outside libraries on purpose: the app only uses what Android already has.
+dependencies {
+    // Google's ready-made QR scanner (opens its own camera screen; needs Google Play services)
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+}

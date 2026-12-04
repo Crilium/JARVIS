@@ -9,7 +9,7 @@ No server changes were needed: it uses the existing API in `docs/PHONE_API.md`.
 
 ## How it works
 
-1. First start: you type the `https://<pc>.<tailnet>.ts.net` address that `extras/set_phone_app.py` prints.
+1. First start: tap **Scan QR** and point the camera at the code `extras/set_phone_app.py` shows (or type the `https://<pc>.<tailnet>.ts.net` address). Scanning uses Google's built-in scanner, so it needs Google Play services.
 2. The page loads and you sign in on the page as usual. The app copies the page's sign-in token so the service can use it (stored in the app's private storage).
 3. If the token stops working (30 days, or you revoked it), the service stops and a notification asks you to sign in again.
 
