@@ -1,0 +1,19 @@
+name: Tests
+
+# The quick tests (no internet, microphone or AI) on Windows, where JARVIS runs.
+# They run on every pull request, so a merge can't quietly break him.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  quick:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest
