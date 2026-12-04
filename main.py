@@ -44,6 +44,19 @@ SPEAK_REPLIES = True
 # without needing to say "JARVIS" again. Set 0 to always require his name.
 FOLLOW_UP_SECONDS = 6
 
+# When his reply ends with a question for you ("Which one, sir?"), he waits
+# longer for the answer, since you may need a moment to think. Set 0 to use
+# the normal follow-up time for questions too.
+QUESTION_FOLLOW_UP_SECONDS = 15
+
+
+def follow_up_wait():
+    """How many seconds to listen for a follow-up: longer if he just asked a question."""
+    if FOLLOW_UP_SECONDS > 0 and QUESTION_FOLLOW_UP_SECONDS > FOLLOW_UP_SECONDS \
+            and LAST_REPLY.rstrip(' "\')').endswith("?"):
+        return QUESTION_FOLLOW_UP_SECONDS
+    return FOLLOW_UP_SECONDS
+
 # When you cut in while JARVIS is talking, he pauses and listens. Say something
 # and he deals with it, then carries on from where he was instead of starting
 # over (unless you tell him to drop it or change the subject). Say nothing and
@@ -2102,10 +2115,11 @@ def listen_loop():
             # Follow-up window: keep talking without saying his name again. You
             # might be talking to someone else now, so the brain judges that.
             while FOLLOW_UP_SECONDS > 0 and typed.empty():
-                print(f"[Listening for a follow-up for {FOLLOW_UP_SECONDS}s...]")
+                wait = follow_up_wait()
+                print(f"[Listening for a follow-up for {wait}s...]")
                 face.state("listening")
                 # A request from the phone (or a reminder) doesn't wait out the window
-                text = voice.listen(timeout=FOLLOW_UP_SECONDS, show=False,
+                text = voice.listen(timeout=wait, show=False,
                                     give_up=lambda: not events.empty())
                 if not text:
                     break
