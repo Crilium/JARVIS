@@ -2104,7 +2104,9 @@ def listen_loop():
             while FOLLOW_UP_SECONDS > 0 and typed.empty():
                 print(f"[Listening for a follow-up for {FOLLOW_UP_SECONDS}s...]")
                 face.state("listening")
-                text = voice.listen(timeout=FOLLOW_UP_SECONDS, show=False)
+                # A request from the phone (or a reminder) doesn't wait out the window
+                text = voice.listen(timeout=FOLLOW_UP_SECONDS, show=False,
+                                    give_up=lambda: not events.empty())
                 if not text:
                     break
                 print(f"You (spoken): {text}")
