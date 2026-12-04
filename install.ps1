@@ -4,9 +4,10 @@ already there and fixes what is missing.
 
     Double-click install.cmd   (or:  powershell -ExecutionPolicy Bypass -File install.ps1)
 
-    -Yes   answer "yes" to every question (unattended install)
+    -Yes          answer "yes" to every question (unattended install)
+    -NoShortcuts  don't make Desktop/Start menu icons (the Windows installer makes its own)
 #>
-param([switch]$Yes)
+param([switch]$Yes, [switch]$NoShortcuts)
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # makes downloads much faster in Windows PowerShell
@@ -117,9 +118,13 @@ if (Get-Command ollama -ErrorAction SilentlyContinue) {
 }
 
 # ---------------------------------------------------------------------------
-Step "Desktop and Start menu icon"
-& $Python extras\make_shortcuts.py
-Ok "Done"
+if ($NoShortcuts) {
+    Note "Skipping Desktop and Start menu icons (the installer makes them)."
+} else {
+    Step "Desktop and Start menu icon"
+    & $Python extras\make_shortcuts.py
+    Ok "Done"
+}
 
 Write-Host "`nJARVIS is installed. Double-click JARVIS on your Desktop to start him." -ForegroundColor Green
 Write-Host "The first start asks your name, your microphone and how he should connect to Claude.`n"
