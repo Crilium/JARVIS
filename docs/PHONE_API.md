@@ -22,6 +22,7 @@ Keystore / EncryptedSharedPreferences. It lasts 30 days; a `401` means sign in a
 | `POST /api/v1/chat` | `{"text"}` (up to 4000 characters) | `{"ok": true, "queued": bool}`; the reply arrives on the event stream |
 | `POST /api/v1/voice` | raw **WAV** bytes, `Content-Type: audio/wav`: 16 kHz, 16-bit, mono, up to 4 MB | `{"ok": true, "text": what was heard, "queued"}` or `{"ok": false, "message"}` if nothing was heard; the reply arrives on the event stream |
 | `GET /api/v1/events?after=N` | – | live stream (below) |
+| `GET /api/v1/speech/<reply id>?part=N` | – | the reply read aloud in short pieces of whole sentences (`N` from 0): the first piece is small so it starts fast; the `X-Speech-Parts` header says how many there are; `404` past the last |
 | `GET /api/v1/speech/<reply id>` | – | the reply read aloud: `audio/wav` or `audio/mpeg`; `503` if the PC's voice is unavailable (then use Android's own TextToSpeech) |
 | `POST /api/v1/answer` | `{"id", "yes": true\|false}` or `{"id", "text"}` | `{"ok": bool}`; false if that question is no longer open |
 | `GET /api/v1/notes` | – | `{"text", "version"}` |
@@ -39,6 +40,7 @@ an `id:` line (remember the highest one; after a dropped connection ask for
 | `type` | Other fields | Meaning |
 |---|---|---|
 | `user` | `id`, `text`, `source` (`typed`/`voice`), `time` | a message was sent (from any phone) |
+| `partial` | `text` | the reply so far, while JARVIS is still writing it (not kept in the history; empty text = drop it); the finished `reply` replaces it |
 | `reply` | `id`, `text`, `time` | JARVIS answered; `id` is for `/speech/<id>` |
 | `state` | `value` (`idle`/`thinking`) | what JARVIS is doing |
 | `question` | `id`, `text`, `yesno` | JARVIS needs an answer (an approval). Show Yes/No (or a text box if `yesno` is false) and `POST /answer`. No answer in 10 minutes counts as no. |

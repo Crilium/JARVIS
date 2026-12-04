@@ -224,6 +224,7 @@ class Reply:
         self.speaker = voice.StreamingSpeaker() if speaking() else None
         self.started = False
         self.held = ""             # words held back while deciding
+        self.phone_text = ""       # what the phone app has been shown so far (see _show)
         self.deciding = True
         self.signal = None         # "ignored" / "go on" if the brain sent one
         self.heard = []            # sentences already spoken aloud
@@ -260,8 +261,15 @@ class Reply:
         shown = self.display.feed(piece)
         print(shown, end="", flush=True)
         face.said(shown)                  # the app window's transcript
+        self._to_phone(shown)
         if self.speaker:
             self.speaker.feed(piece)
+
+    def _to_phone(self, shown):
+        """While answering the phone app, it sees the reply grow as it's written."""
+        if CHANNEL == "mobile" and shown:
+            self.phone_text += shown
+            mobile.stream_text(self.phone_text)
 
     def pause(self):
         if self.deciding and self.held and not self.signal:
@@ -271,6 +279,7 @@ class Reply:
             rest = self.display.flush()
             print(rest + "\n")
             face.said(rest)
+            self._to_phone(rest)
             face.said_done()
             self.started = False
         if self.speaker:
@@ -1560,6 +1569,7 @@ def mobile_request(text):
         mobile.reply("Sorry, sir, something went wrong with that one.")
     finally:
         CHANNEL = None
+        mobile.stream_end()              # after the finished reply, which replaces it
         mobile.state("idle")
     return "quiet"                       # nobody here to listen for a follow-up
 
@@ -2108,7 +2118,9 @@ def listen_loop():
                 wait = follow_up_wait()
                 print(f"[Listening for a follow-up for {wait}s...]")
                 face.state("listening")
-                text = voice.listen(timeout=wait, show=False)
+                # A request from the phone (or a reminder) doesn't wait out the window
+                text = voice.listen(timeout=wait, show=False,
+                                    give_up=lambda: not events.empty())
                 if not text:
                     break
                 print(f"You (spoken): {text}")

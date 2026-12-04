@@ -1,0 +1,57 @@
+name: Android release
+
+# Push a tag like android-v0.1.0 (after bumping versionName/versionCode in
+# android/app/build.gradle.kts) and this builds a SIGNED app and attaches it to a
+# GitHub release. Needs four secrets: see "Signing" in android/README.md.
+#
+# The release is marked "pre-release" on purpose: JARVIS's own updater asks GitHub
+# for the latest normal release and would stumble on one that isn't a JARVIS version.
+on:
+  push:
+    tags: ["android-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches the app's version
+        run: |
+          tag="${GITHUB_REF_NAME#android-v}"
+          have=$(grep -oP 'versionName = "\K[^"]+' android/app/build.gradle.kts)
+          if [ "$tag" != "$have" ]; then echo "Tag says $tag but the app says $have"; exit 1; fi
+          echo "VERSION=$tag" >> "$GITHUB_ENV"
+      - name: Check the signing secrets exist
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          for v in KEYSTORE_B64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "Missing secret for $v (see android/README.md)"; exit 1; fi
+          done
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/jarvis-release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/jarvis-release.jks" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build signed app
+        run: gradle -p android assembleRelease
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/*.apk "JARVIS-Android-$VERSION.apk"
+          sha256sum "JARVIS-Android-$VERSION.apk" > "JARVIS-Android-$VERSION.apk.sha256"
+          gh release create "$GITHUB_REF_NAME" --prerelease --title "JARVIS for Android $VERSION" \
+            --notes "Install the .apk on your phone (allow installs from this source). Check the .sha256 file if you like." \
+            "JARVIS-Android-$VERSION.apk" "JARVIS-Android-$VERSION.apk.sha256"

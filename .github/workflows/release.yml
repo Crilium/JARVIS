@@ -1,0 +1,37 @@
+name: Release installer
+
+# Push a tag like v0.3.0 (after bumping jarvis/__init__.py) and this builds the
+# Windows installer and attaches it to the GitHub release. The in-app updater
+# keeps using the release's source code, so existing installs update as before.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Quick tests
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pytest
+      - name: Build release folder
+        run: python packaging/build_release.py --check-tag ${{ github.ref_name }}
+      - name: Build installer
+        run: |
+          choco install innosetup -y --no-progress
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" packaging\jarvis.iss
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          gh release upload "${{ github.ref_name }}" "packaging\dist\JARVIS-Setup-$v.exe" --clobber

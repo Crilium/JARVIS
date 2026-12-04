@@ -1016,10 +1016,12 @@ def learn_voice(say=print):
 STOP_LISTENING = threading.Event()
 
 
-def listen(timeout=LISTEN_TIMEOUT, show=True, raw=False):
+def listen(timeout=LISTEN_TIMEOUT, show=True, raw=False, give_up=None):
     """Record until you've finished talking (allowing pauses of up to
     PAUSE_SECONDS). Returns the text heard ('' if nothing, or if it wasn't the
-    user's voice). raw=True returns (rough text, audio) without any checks."""
+    user's voice). raw=True returns (rough text, audio) without any checks.
+    give_up: an optional check; if it turns true before you start talking, listening
+    stops at once (e.g. a request has arrived from the phone and shouldn't wait)."""
     from vosk import KaldiRecognizer
 
     recognizer = KaldiRecognizer(_get_model(), SAMPLE_RATE)
@@ -1036,6 +1038,8 @@ def listen(timeout=LISTEN_TIMEOUT, show=True, raw=False):
             if STOP_LISTENING.is_set():        # answered another way (a button)
                 return ("", b"") if raw else ""
             chunk = audio.get()
+            if give_up and not heard and give_up():
+                return ("", b"") if raw else ""
             recorded.append(chunk)
             if recognizer.AcceptWaveform(chunk):
                 # The recogniser thinks a sentence ended. Wait a little longer in

@@ -67,3 +67,17 @@ def test_the_phone_app_setting_needs_a_password_first(monkeypatch):
     monkeypatch.setattr(mobile, "start", lambda core: None)
     main._set_phone_app(True)
     assert mobile.ENABLED is False
+
+
+def test_the_phone_sees_the_reply_grow_while_it_is_written(monkeypatch):
+    shown = []
+    monkeypatch.setattr(mobile, "stream_text", lambda text: shown.append(text))
+    monkeypatch.setattr(main, "CHANNEL", "mobile")
+    reply = main.Reply()
+    reply._to_phone("Good morning, ")
+    reply._to_phone("sir. ")
+    reply._to_phone("")                                  # nothing new: nothing sent
+    assert shown == ["Good morning, ", "Good morning, sir. "]
+    monkeypatch.setattr(main, "CHANNEL", None)           # at the PC: the phone sees nothing
+    reply._to_phone("More.")
+    assert len(shown) == 2
