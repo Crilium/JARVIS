@@ -326,3 +326,155 @@ def test_notes_changed_on_the_pc_are_not_overwritten_by_an_old_copy(phone):
                            {"text": "stale phone copy", "version": notes["version"]}, token=token)
     assert status == 409 and current["text"] == "one, edited at the PC"
     assert widgets.read_notes() == "one, edited at the PC"
+
+
+# ---------- speed: the reply growing, and the voice in pieces ----------
+
+def stream_lines(phone, token, until, after=0):
+    """Read the live stream until `until` (bytes) has been seen; returns what was read."""
+    request = urllib.request.Request(f"http://127.0.0.1:{phone.port}/api/v1/events?after={after}",
+                                     headers={"Authorization": f"Bearer {token}"})
+    text = b""
+    with urllib.request.urlopen(request, timeout=10) as response:
+        while until not in text:
+            text += response.readline()
+    return text
+
+
+def test_the_reply_is_shown_growing_and_hides_the_unfinished_word(phone):
+    token = sign_in(phone)
+    mobile.stream_text("Good morning, sir. Your ke")
+    mobile.stream_text("Good morning, sir. Your key is sk-ant-abcdefghijklmnopqrstuv")
+    assert mobile._partial["text"] == "Good morning, sir. Your key is"       # last word held back
+    mobile.stream_text("Good morning, sir. Your key is sk-ant-abcdefghijklmnopqrstuvwxyz123456 ok")
+    assert "sk-ant" not in mobile._partial["text"]
+    text = stream_lines(phone, token, b'"live"')
+    assert b'"type": "partial"' in text and b"Your key is" in text
+    mobile.stream_end()
+    assert mobile._partial["text"] == ""
+
+
+def test_a_new_partial_wakes_the_stream_and_the_finished_reply_follows(phone):
+    token = sign_in(phone)
+    seen, ready = [], threading.Event()
+
+    def read():
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{phone.port}/api/v1/events?after={mobile._next_number - 1}",
+            headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            while not any(e["type"] == "reply" for e in seen):
+                line = response.readline().decode()
+                if '"live"' in line:
+                    ready.set()
+                if line.startswith("data:") and '"live"' not in line and '"state"' not in line:
+                    seen.append(json.loads(line[5:]))
+    reader = threading.Thread(target=read)
+    reader.start()
+    assert ready.wait(5)                  # the phone is connected and up to date
+    mobile.stream_text("It is ten past ")
+    mobile.stream_text("It is ten past three, sir. ")
+    time.sleep(0.3)
+    mobile.reply("It is ten past three, sir.")
+    mobile.stream_end()
+    reader.join(10)
+    kinds = [event["type"] for event in seen]
+    assert "partial" in kinds and kinds.index("reply") > kinds.index("partial")
+
+
+def test_requests_are_timed_in_the_log(phone, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    mobile.state("idle")
+    token = sign_in(phone)
+    call(phone, "POST", "/api/v1/chat", {"text": "hello"}, token=token)
+    mobile.state("thinking")
+    mobile.stream_text("Hello there, sir. ")
+    mobile.state("idle")
+    lines = [r.getMessage() for r in caplog.records if "Phone app timing" in r.getMessage()]
+    assert lines and "picked the request up" in lines[0] and "first words" in lines[0]
+
+
+def test_a_reply_is_cut_into_pieces_of_whole_sentences():
+    text = ("Good morning, sir. You have two meetings today. The first is at nine with the "
+            "design team, and the second is a call with the bank at two. It might rain this "
+            "afternoon, so take an umbrella.")
+    parts = mobile.split_for_speech(text)
+    assert len(parts) >= 2 and " ".join(parts) == text
+    assert len(parts[0]) <= mobile.SPEECH_FIRST_CHARS + 60        # a short first piece
+    assert all(part[-1] in ".!?" for part in parts)
+    assert mobile.split_for_speech("Short.") == ["Short."] and mobile.split_for_speech("  ") == []
+    long = "word, " * 200
+    pieces = mobile.split_for_speech(long)
+    assert len(pieces) > 3 and all(len(piece) <= mobile.SPEECH_PART_CHARS * 1.5 for piece in pieces)
+
+
+def fake_voice(monkeypatch, delay=0.0, fail_on=None):
+    made = []
+
+    def synth(text):
+        time.sleep(delay)
+        if fail_on and fail_on in text:
+            raise RuntimeError("voice broke")
+        made.append(text)
+        return f"AUDIO{len(made)}".encode(), ".wav"
+    monkeypatch.setattr(voice, "synthesize_for_phone", synth)
+    return made
+
+
+LONG_REPLY = ("Good morning, sir. You have two meetings today. The first is at nine with the "
+              "design team, and the second is a call with the bank at two. It might rain this "
+              "afternoon, so take an umbrella.")
+
+
+def test_spoken_replies_come_in_pieces_in_order(phone, monkeypatch):
+    token = sign_in(phone)
+    made = fake_voice(monkeypatch)
+    reply_id = mobile.reply(LONG_REPLY)
+    status, first = call(phone, "GET", f"/api/v1/speech/{reply_id}?part=0", token=token)
+    assert status == 200 and first == b"AUDIO1"
+    request = urllib.request.Request(f"http://127.0.0.1:{phone.port}/api/v1/speech/{reply_id}?part=0",
+                                     headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(request) as response:
+        total = int(response.headers["X-Speech-Parts"])
+    assert total >= 2
+    status, second = call(phone, "GET", f"/api/v1/speech/{reply_id}?part=1", token=token)
+    assert status == 200 and second == b"AUDIO2"
+    assert call(phone, "GET", f"/api/v1/speech/{reply_id}?part={total}", token=token)[0] == 404
+    assert made[0] == mobile.split_for_speech(LONG_REPLY)[0]       # the first piece is first
+
+
+def test_the_first_piece_does_not_wait_for_the_rest(phone, monkeypatch):
+    token = sign_in(phone)
+    fake_voice(monkeypatch, delay=0.4)
+    reply_id = mobile.reply(LONG_REPLY)
+    total = len(mobile.split_for_speech(LONG_REPLY))
+    began = time.time()
+    assert call(phone, "GET", f"/api/v1/speech/{reply_id}?part=0", token=token)[0] == 200
+    assert time.time() - began < 0.4 * total - 0.2 if total > 2 else True
+    assert time.time() - began < 1.5
+
+
+def test_after_the_phone_uses_voice_new_replies_are_prepared_at_once(phone, monkeypatch):
+    token = sign_in(phone)
+    made = fake_voice(monkeypatch)
+    monkeypatch.setattr(mobile, "_speech_wanted", 0.0)
+    cold = mobile.reply("First reply, nobody asked for a voice yet.")
+    time.sleep(0.3)
+    assert made == []                                              # nothing made for no reason
+    call(phone, "GET", f"/api/v1/speech/{cold}?part=0", token=token)       # the phone wants a voice
+    warm = mobile.reply("Second reply, prepared before it's asked for.")
+    deadline = time.time() + 3
+    while len(made) < 2 and time.time() < deadline:
+        time.sleep(0.05)
+    assert made[-1].startswith("Second reply")
+    assert call(phone, "GET", f"/api/v1/speech/{warm}?part=0", token=token)[0] == 200
+
+
+def test_a_voice_failure_is_reported_and_the_text_still_works(phone, monkeypatch):
+    token = sign_in(phone)
+    fake_voice(monkeypatch, fail_on="Boom")
+    reply_id = mobile.reply("Boom goes the voice.")
+    assert call(phone, "GET", f"/api/v1/speech/{reply_id}?part=0", token=token)[0] == 503
+    assert call(phone, "GET", "/api/v1/speech/99999?part=0", token=token)[0] == 404
+    assert call(phone, "GET", "/api/v1/state", token=token)[0] == 200
